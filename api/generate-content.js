@@ -52,8 +52,9 @@ async function withRetry(fn, retries = 3, delay = 1000) {
 // Helper to get AI client
 function getAiClient() {
   const candidates = [
-    process.env.GEMINI_API_KEY,
     process.env.VITE_GEMINI_API_KEY,
+    process.env.VITE_GEMINI,
+    process.env.GEMINI_API_KEY,
     process.env.REACT_APP_GEMINI_API_KEY,
     process.env.GOOGLE_API_KEY,
     process.env.API_KEY
@@ -394,11 +395,11 @@ INSTRUCTIONS :
 2. Inclus une question d'introduction, un verset biblique, et une question en suspens.
 3. Utilise le contexte scrappé si pertinent.
 Format Markdown.`;
-    } else if (type === 'WATCHTOWER' || type === 'MINISTRY') {
+    } else if (type === 'WATCHTOWER') {
         prompt = `OBLIGATOIRE : Commence TOUJOURS ta réponse par un UNIQUE grand titre (H1) reprenant le thème exact : "# ${finalThemeTitle}", suivi immédiatement sur la ligne suivante de la date du jour en italique : "*${today}*". N'écris ce titre et cette date qu'UNE SEULE FOIS au tout début.
 
 Tu es un assistant pour l'étude personnelle des Témoins de Jéhovah.
-Type d'étude: ${type === 'WATCHTOWER' ? 'Étude de La Tour de Garde' : 'Cahier Vie Chrétienne et Ministère'}
+Type d'étude: Étude de La Tour de Garde
 Contenu source (texte collé ou lien): "${contentString}"
 Prefs: ${userPreferences}
 Langue: ${userLanguage}
@@ -415,9 +416,56 @@ INSTRUCTIONS CRUCIALES :
      * **Réponses (Informations Clés)** : Trouve la réponse directe, exacte et doctrinale à la question. TOUTE CETTE RÉPONSE DOIT ÊTRE FORMATÉE EN ITALIQUE (*texte en italique*).
      * **Commentaires** : Explique ou développe l'idée avec des mots simples pour qu'elle soit facile à exprimer ou à partager à l'oral.
      * **Applications** : Explique concrètement comment cette vérité ou cette réponse change notre vie quotidienne, notre façon de penser ou notre confiance en Jéhovah.
-5. Utilise le Gras (**Texte**) pour faire ressortir les mots importants à l'intérieur des phrases (par exemple : **le Dieu de vérité**, **Créateur**), ainsi que pour les titres des catégories.
-
+5. Utilise le Gras (**Texte**) pour faire ressortir les mots importants à l'intérieur des phrases.
 Format Markdown strict requis pour la hiérarchie et la lisibilité.`;
+    } else if (type === 'MINISTRY') {
+        prompt = `OBLIGATOIRE : Commence TOUJOURS ta réponse par un UNIQUE grand titre (H1) reprenant le thème exact : "# ${finalThemeTitle}", suivi immédiatement sur la ligne suivante de la date du jour en italique : "*${today}*". N'écris ce titre et cette date qu'UNE SEULE FOIS au tout début.
+
+Tu es un assistant pour la préparation de la réunion "Vie Chrétienne et Ministère" des Témoins de Jéhovah (Cahier de Réunion).
+Contenu source (texte collé ou lien) contenant le programme de la réunion: "${contentString}"
+Prefs: ${userPreferences}
+Langue: ${userLanguage}
+${articleReferences && articleReferences.length > 0 ? `Références articles: ${articleReferences.join(', ')}` : ''}
+CONTEXTE SCRAPPÉ (si dispo): "${scrapedContent}"
+
+INSTRUCTIONS CRUCIALES POUR LE FORMAT DU CAHIER DE RÉUNION :
+Tu dois impérativement utiliser la structure exacte ci-dessous, en reprenant les numéros et les titres exacts du texte source. Ne regroupe SURTOUT PAS sous des titres génériques comme "TRÉSORS DE LA PAROLE DE DIEU" ou "CHERCHONS DES PERLES". Utilise LA STRUCTURE OFFICIELLE EXACTE SUIVANTE (copie ce format tel quel) :
+
+## 1. JOYAUX DE LA PAROLE DE DIEU
+### 1. [Titre du premier discours d'introduction basé sur le texte source]
+(Résumé du discours d'introduction basé sur le texte)
+
+### 2. Perles spirituelles
+- **[Copier la question exacte du cahier]**
+  - **Réponse :** (Ta réponse)
+- **Quelles perles spirituelles avez-vous tirées de la lecture de la Bible de cette semaine ?**
+  - (Perle 1)
+  - (Perle 2)
+
+### 3. Lecture de la Bible
+(Conseils ou points sur la lecture)
+
+## 2. APPLIQUE-TOI AU MINISTÈRE
+### 4. [Ex: Engage la conversation]
+(Dialogue pratique Proclamateur/Interlocuteur)
+
+### 5. [Ex: Entretiens l'intérêt]
+(Dialogue ou contenu)
+
+### 6. [Ex: Explique tes croyances]
+(S'il s'agit d'un discours, donne : Introduction, Développement, Conclusion)
+
+## 3. VIE CHRÉTIENNE
+### 7. [Titre de la partie, ex: Les étapes de la guérison spirituelle]
+(Résumé ou réponses aux questions)
+
+### 8. Étude biblique de l'assemblée
+(Questions et réponses des paragraphes)
+- **Question X :** ...
+  - **Réponse :** ...
+
+SI LE TEXTE SCRAPPÉ CONTIENT LA BALISE [IMAGE_URL: url], affiche cette image juste avant "## 1. JOYAUX DE LA PAROLE DE DIEU".
+Ceci est une règle stricte : ne génère RIEN d'autre que cette structure.`;
     } else {
         prompt = `Analyse et explication structurée.
 Contenu: "${contentString}"
@@ -454,8 +502,6 @@ Format Markdown strict requis.`;
       config
     }));
 
-    const encoder = new TextEncoder();
-
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
 res.setHeader('Transfer-Encoding', 'chunked');
 try {
@@ -481,7 +527,6 @@ try {
         errorMessage = "⚠️ Surcharge : L'IA est actuellement très sollicitée. Veuillez patienter et réessayer dans quelques instants.";
     }
     
-    const encoder = new TextEncoder();
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
 res.write(errorMessage);
 res.end();

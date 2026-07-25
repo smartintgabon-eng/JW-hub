@@ -1,9 +1,4 @@
 import fs from 'fs';
-
 let content = fs.readFileSync('server.ts', 'utf8');
-
-// Replace the wrapper
-content = content.replace(/const webReq = createWebRequest\(req\);\s*const handler = getHandler\(handlerModule\);\s*const webRes = await handler\(webReq\);\s*await handleWebResponse\(webRes, res\);/g, 
-"const handler = getHandler(handlerModule);\n      await handler(req, res);");
-
+content = content.replace(/\/\/ Adapter to convert Express req to Web Request[\s\S]*?async function startServer\(\) \{/g, 'async function startServer() {');
 fs.writeFileSync('server.ts', content);

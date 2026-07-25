@@ -2,8 +2,9 @@ import { GoogleGenAI } from '@google/genai';
 
 function getAiClient() {
   const candidates = [
-    process.env.GEMINI_API_KEY,
     process.env.VITE_GEMINI_API_KEY,
+    process.env.VITE_GEMINI,
+    process.env.GEMINI_API_KEY,
     process.env.REACT_APP_GEMINI_API_KEY,
     process.env.GOOGLE_API_KEY,
     process.env.API_KEY

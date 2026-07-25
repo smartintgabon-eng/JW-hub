@@ -24,58 +24,6 @@ import { v4 as uuidv4 } from 'uuid';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Adapter to convert Express req to Web Request
-function createWebRequest(req: express.Request): Request {
-  const url = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
-  const headers = new Headers();
-  for (const [key, value] of Object.entries(req.headers)) {
-    if (typeof value === 'string') {
-      headers.set(key, value);
-    } else if (Array.isArray(value)) {
-      value.forEach(v => headers.append(key, v));
-    }
-  }
-
-  const init: RequestInit = {
-    method: req.method,
-    headers,
-  };
-
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    // We stringify the body because express.json() already parsed it
-    init.body = req.body ? JSON.stringify(req.body) : null;
-  }
-
-  return new Request(url, init);
-}
-
-// Adapter to convert Web Response to Express res
-async function handleWebResponse(webRes: Response, res: express.Response) {
-  res.status(webRes.status);
-  webRes.headers.forEach((value, key) => {
-    res.setHeader(key, value);
-  });
-
-  if (webRes.body) {
-    const reader = webRes.body.getReader();
-    try {
-      let isDone = false;
-      while (!isDone) {
-        const { done, value } = await reader.read();
-        isDone = done;
-        if (!isDone) {
-          res.write(value);
-        }
-      }
-    } finally {
-      res.end();
-    }
-  } else {
-    const text = await webRes.text();
-    res.send(text);
-  }
-}
-
 async function startServer() {
   const app = express();
   const port = 3000;

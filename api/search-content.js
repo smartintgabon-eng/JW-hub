@@ -47,8 +47,9 @@ const scraperAxios = axios.create({
 // Helper to get AI client
 function getAiClient() {
   const candidates = [
-    process.env.GEMINI_API_KEY,
     process.env.VITE_GEMINI_API_KEY,
+    process.env.VITE_GEMINI,
+    process.env.GEMINI_API_KEY,
     process.env.REACT_APP_GEMINI_API_KEY,
     process.env.GOOGLE_API_KEY,
     process.env.API_KEY
@@ -439,9 +440,19 @@ return res.send(result.text);
     }));
 
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-res.write(errorMessage);
-res.end();
-
+    res.setHeader('Transfer-Encoding', 'chunked');
+    try {
+      for await (const chunk of stream) {
+        const text = chunk.text;
+        if (text) {
+          res.write(text);
+        }
+      }
+      res.end();
+    } catch (e) {
+      console.error("Stream error:", e);
+      res.end();
+    }
   } catch (error) {
     console.warn('API Error encountered (handled):', error?.message || error);
     
