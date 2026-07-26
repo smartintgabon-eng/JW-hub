@@ -11,7 +11,7 @@ const defaultSettings: AppSettings = {
   bgColor: '#09090b',
   btnColor: '#4a70b5',
   autoSave: true, 
-  modelName: 'gemini-3.6-flash', 
+  modelName: 'gemini-pro-latest', 
   answerPreferences: [], // Default to an empty array
   language: 'fr', // Default language
 };

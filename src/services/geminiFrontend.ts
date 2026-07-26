@@ -21,7 +21,7 @@ const getGenAI = () => {
 };
 
 export const generateContentFrontend = async (
-  modelName: string,
+  modelName: string = "gemini-pro-latest",
   prompt: string,
   useSearch: boolean = true,
   useThinking: boolean = false,
@@ -30,58 +30,86 @@ export const generateContentFrontend = async (
   const ai = getGenAI();
   
   // Internal function to attempt generation
-  const attempt = async (withSearch: boolean) => {
+  const attempt = async (targetModel: string, withSearch: boolean) => {
     const config: any = {};
     if (withSearch) {
       config.tools = [{ googleSearch: {} }];
     }
-    if (useThinking && modelName.includes("pro")) {
+    if (useThinking && targetModel.includes("pro")) {
       config.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
     }
 
     return await ai.models.generateContent({
-      model: modelName,
+      model: targetModel,
       contents: prompt,
       config
     });
   };
 
+  let currentModel = modelName || "gemini-pro-latest";
+
   for (let i = 0; i < retries; i++) {
     try {
-      // First attempt (usually with search)
-      const response = await attempt(useSearch);
+      // First attempt with currentModel
+      const response = await attempt(currentModel, useSearch);
 
       return {
         text: response.text,
         groundingChunks: response.candidates?.[0]?.groundingMetadata?.groundingChunks
       };
     } catch (error: any) {
-      const errorMsg = error.message || "";
-      const isQuotaError = errorMsg.includes("429") || errorMsg.includes("quota") || errorMsg.includes("limit");
+      const errorMsg = error.message || String(error);
+      const isQuotaError = errorMsg.includes("429") || errorMsg.includes("quota") || errorMsg.includes("limit") || errorMsg.includes("RESOURCE_EXHAUSTED") || errorMsg.includes("Too Many Requests");
       
-      // CRITICAL FALLBACK: If search tool is causing quota issues, try WITHOUT search
-      if (isQuotaError && useSearch) {
-        console.warn("Quota de recherche atteint. Tentative de secours sans recherche Google...");
+      // CRITICAL FALLBACK 1: If current model hit quota, fallback to gemini-flash-latest
+      if (isQuotaError && currentModel !== "gemini-flash-latest") {
+        console.warn(`[Quota atteint pour ${currentModel}] Transposition automatique vers gemini-flash-latest...`);
+        currentModel = "gemini-flash-latest";
         try {
-          const fallbackResponse = await attempt(false);
+          const fallbackResponse = await attempt("gemini-flash-latest", useSearch);
+          return {
+            text: fallbackResponse.text,
+            groundingChunks: fallbackResponse.candidates?.[0]?.groundingMetadata?.groundingChunks
+          };
+        } catch (fallbackError: any) {
+          const fbMsg = fallbackError?.message || String(fallbackError);
+          const isFbQuota = fbMsg.includes("429") || fbMsg.includes("quota") || fbMsg.includes("limit") || fbMsg.includes("RESOURCE_EXHAUSTED");
+          // FALLBACK 2: If search tool is causing quota issues, try WITHOUT search on flash
+          if (isFbQuota && useSearch) {
+            console.warn("Quota de recherche atteint. Tentative de secours sans recherche Google...");
+            try {
+              const noSearchResponse = await attempt("gemini-flash-latest", false);
+              return {
+                text: noSearchResponse.text + "\n\n*(Note: Cette réponse a été générée avec Gemini Flash sans recherche en direct car le quota de recherche est saturé)*",
+                groundingChunks: []
+              };
+            } catch (noSearchErr) {
+              // Ignore and let loop retry
+            }
+          }
+        }
+      } else if (isQuotaError && useSearch) {
+        // Fallback without search if already on flash
+        try {
+          const fallbackResponse = await attempt("gemini-flash-latest", false);
           return {
             text: fallbackResponse.text + "\n\n*(Note: Cette réponse a été générée sans recherche en direct car le quota de recherche est saturé)*",
             groundingChunks: []
           };
         } catch (fallbackError) {
-          // If even fallback fails, we continue the retry loop
+          // If even fallback fails, continue loop
         }
       }
 
       if (i < retries - 1) {
-        const waitTime = (i + 1) * 2000;
+        const waitTime = (i + 1) * 1500;
         await new Promise(resolve => setTimeout(resolve, waitTime));
         continue;
       }
 
       console.error("Gemini Frontend Error:", error);
       if (isQuotaError) {
-        throw new Error("Le service est temporairement saturé sur Vercel. Veuillez réessayer dans 1 minute. (Conseil: Le plan gratuit de Google est très limité sur les sites externes)");
+        throw new Error("Le quota des API Gemini est temporairement saturé. Veuillez réessayer dans quelques minutes.");
       }
       throw error;
     }
@@ -95,7 +123,7 @@ export const performSearchFrontend = async (
   confirmMode: boolean = false,
   contentOptions?: any
 ) => {
-  const model = "gemini-3.6-flash";
+  const model = "gemini-pro-latest";
   
   if (confirmMode) {
     const metadataPrompt = `Extract from ${query}:
@@ -153,7 +181,7 @@ export const generateStudyContentFrontend = async (
   preachingType?: PredicationType
 ) => {
   // Switch to Flash for everything to save quota (1500 RPD vs 50 RPD for Pro)
-  const model = "gemini-3.6-flash";
+  const model = "gemini-pro-latest";
   const userPreferences = (settings.answerPreferences || []).map(p => p.text).join(', ') || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.';
   
   let type: 'WATCHTOWER' | 'MINISTRY' | 'PREDICATION' = 'WATCHTOWER';
@@ -247,7 +275,7 @@ export const generateDiscourseContentFrontend = async (
   settings: AppSettings
 ) => {
   // Switch to Flash for everything to save quota (1500 RPD vs 50 RPD for Pro)
-  const model = "gemini-3.6-flash";
+  const model = "gemini-pro-latest";
   const userPreferences = (settings.answerPreferences || []).map(p => p.text).join(', ') || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.';
 
   const prompt = `Tu es un orateur chrétien expérimenté (Témoin de Jéhovah). Prépare un plan détaillé pour un discours biblique.
@@ -275,7 +303,7 @@ export const generateDiscourseContentFrontend = async (
 export const generateDiscourseThemeFrontend = async (
   input: string
 ) => {
-  const model = "gemini-3.6-flash";
+  const model = "gemini-pro-latest";
   
   const prompt = `Génère un thème de discours biblique accrocheur et profond basé sur les publications des Témoins de Jéhovah.
   Critères de l'utilisateur (optionnel) : "${input || 'Aucun critère spécifique'}".

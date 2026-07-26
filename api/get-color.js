@@ -38,10 +38,19 @@ export default async function handler(req, res) {
     const ai = getAiClient();
     const prompt = `Donne-moi uniquement le code hexadécimal (format #RRGGBB) pour la couleur suivante : ${colorName}. Ne réponds rien d'autre, juste le code hexadécimal.`;
     
-    const result = await ai.models.generateContent({
-      model: 'gemini-3.6-flash',
-      contents: prompt
-    });
+    let result;
+    try {
+      result = await ai.models.generateContent({
+        model: 'gemini-pro-latest',
+        contents: prompt
+      });
+    } catch (e) {
+      console.warn("Color API pro failed, trying flash fallback:", e?.message);
+      result = await ai.models.generateContent({
+        model: 'gemini-flash-latest',
+        contents: prompt
+      });
+    }
 
     const hex = result.text?.trim();
     

@@ -29,23 +29,30 @@ const scraperAxios = axios.create({
   }
 });
 
-// Helper for retrying Gemini calls
-async function withRetry(fn, retries = 3, delay = 1000) {
-  for (let i = 0; i < retries; i++) {
-    try {
-      return await fn();
-    } catch (error) {
-      const errorStr = String(error?.message || error);
-      const isQuotaError = errorStr.includes('429') || errorStr.includes('RESOURCE_EXHAUSTED') || errorStr.includes('Too Many Requests');
-      const isUnavailableError = errorStr.includes('503') || errorStr.includes('UNAVAILABLE') || errorStr.includes('high demand');
-      
-      // If it's a transient error, retry
-      if ((isQuotaError || isUnavailableError) && i < retries - 1) {
-        await new Promise(resolve => setTimeout(resolve, delay * Math.pow(2, i)));
-        continue;
+// Helper for retrying Gemini calls with automatic model fallback on quota error
+async function withRetryAndFallback(primaryFn, fallbackFn, retries = 2, delay = 1000) {
+  try {
+    return await primaryFn();
+  } catch (error) {
+    const errorStr = String(error?.message || error);
+    const isQuotaError = errorStr.includes('429') || errorStr.includes('RESOURCE_EXHAUSTED') || errorStr.includes('quota') || errorStr.includes('limit') || errorStr.includes('Too Many Requests');
+    
+    if (isQuotaError && fallbackFn) {
+      console.warn("[Quota Exceeded on Pro] Bascule automatique vers gemini-flash-latest...");
+      try {
+        return await fallbackFn();
+      } catch (fallbackError) {
+        console.error("Fallback vers gemini-flash-latest a également échoué:", fallbackError?.message || fallbackError);
+        throw fallbackError;
       }
-      throw error;
     }
+
+    const isUnavailableError = errorStr.includes('503') || errorStr.includes('UNAVAILABLE') || errorStr.includes('high demand');
+    if (isUnavailableError && retries > 1) {
+      await new Promise(resolve => setTimeout(resolve, delay));
+      return withRetryAndFallback(primaryFn, fallbackFn, retries - 1, delay * 2);
+    }
+    throw error;
   }
 }
 
@@ -152,8 +159,14 @@ export default async function handler(req, res) {
              const searchPromptJw = `Recherche sur Google l'article le plus pertinent sur le site https://www.jw.org/fr/rechercher/?q= pour le sujet : "${input || theme}" en langue "${userLanguage}".`;
              
              const [wolResult, jwResult] = await Promise.allSettled([
-               withRetry(() => ai.models.generateContent({ model: 'gemini-3.6-flash', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } })),
-               withRetry(() => ai.models.generateContent({ model: 'gemini-3.6-flash', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } }))
+               withRetryAndFallback(
+                 () => ai.models.generateContent({ model: 'gemini-pro-latest', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } }),
+                 () => ai.models.generateContent({ model: 'gemini-flash-latest', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } })
+               ),
+               withRetryAndFallback(
+                 () => ai.models.generateContent({ model: 'gemini-pro-latest', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } }),
+                 () => ai.models.generateContent({ model: 'gemini-flash-latest', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } })
+               )
              ]);
             
              const extractUrl = (text) => {
@@ -496,11 +509,18 @@ Format Markdown strict requis.`;
     const config = withSearch ? { tools: [{ googleSearch: {} }] } : {};
     
     
-    const stream = await withRetry(() => ai.models.generateContentStream({
-      model: 'gemini-3.6-flash',
-      contents: prompt,
-      config
-    }));
+    const stream = await withRetryAndFallback(
+      () => ai.models.generateContentStream({
+        model: 'gemini-pro-latest',
+        contents: prompt,
+        config
+      }),
+      () => ai.models.generateContentStream({
+        model: 'gemini-flash-latest',
+        contents: prompt,
+        config
+      })
+    );
 
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
 res.setHeader('Transfer-Encoding', 'chunked');
