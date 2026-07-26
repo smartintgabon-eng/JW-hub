@@ -127,8 +127,8 @@ export default async function handler(req, res) {
           const searchPromptJw = `Recherche sur Google l'article le plus pertinent sur le site https://www.jw.org/fr/rechercher/?q= pour le sujet : "${questionOrSubject}" en langue "${userLanguage}".`;
           
           const [wolResult, jwResult] = await Promise.allSettled([
-            withRetry(() => ai.models.generateContent({ model: 'gemini-2.5-flash', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } })),
-            withRetry(() => ai.models.generateContent({ model: 'gemini-2.5-flash', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } }))
+            withRetry(() => ai.models.generateContent({ model: 'gemini-3.6-flash', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } })),
+            withRetry(() => ai.models.generateContent({ model: 'gemini-3.6-flash', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } }))
           ]);
           
           const extractUrl = (text) => {
@@ -369,7 +369,7 @@ export default async function handler(req, res) {
 
       try {
         const result = await withRetry(() => ai.models.generateContent({
-          model: 'gemini-2.5-flash',
+          model: 'gemini-3.6-flash',
           contents: previewPrompt,
           config
         }));
@@ -432,7 +432,7 @@ return res.send(result.text);
 
     // Stream Generation
     const stream = await withRetry(() => ai.models.generateContentStream({
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.6-flash',
       contents: prompt,
       // We don't need googleSearch tool here if we already scraped, 
       // but keeping it doesn't hurt if scraping failed (fallback).

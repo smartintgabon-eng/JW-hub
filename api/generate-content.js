@@ -152,8 +152,8 @@ export default async function handler(req, res) {
              const searchPromptJw = `Recherche sur Google l'article le plus pertinent sur le site https://www.jw.org/fr/rechercher/?q= pour le sujet : "${input || theme}" en langue "${userLanguage}".`;
              
              const [wolResult, jwResult] = await Promise.allSettled([
-               withRetry(() => ai.models.generateContent({ model: 'gemini-2.5-flash', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } })),
-               withRetry(() => ai.models.generateContent({ model: 'gemini-2.5-flash', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } }))
+               withRetry(() => ai.models.generateContent({ model: 'gemini-3.6-flash', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } })),
+               withRetry(() => ai.models.generateContent({ model: 'gemini-3.6-flash', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } }))
              ]);
             
              const extractUrl = (text) => {
@@ -497,7 +497,7 @@ Format Markdown strict requis.`;
     
     
     const stream = await withRetry(() => ai.models.generateContentStream({
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.6-flash',
       contents: prompt,
       config
     }));

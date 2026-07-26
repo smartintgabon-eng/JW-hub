@@ -95,7 +95,7 @@ export const performSearchFrontend = async (
   confirmMode: boolean = false,
   contentOptions?: any
 ) => {
-  const model = "gemini-3-flash-preview";
+  const model = "gemini-3.6-flash";
   
   if (confirmMode) {
     const metadataPrompt = `Extract from ${query}:
@@ -153,7 +153,7 @@ export const generateStudyContentFrontend = async (
   preachingType?: PredicationType
 ) => {
   // Switch to Flash for everything to save quota (1500 RPD vs 50 RPD for Pro)
-  const model = "gemini-3-flash-preview";
+  const model = "gemini-3.6-flash";
   const userPreferences = (settings.answerPreferences || []).map(p => p.text).join(', ') || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.';
   
   let type: 'WATCHTOWER' | 'MINISTRY' | 'PREDICATION' = 'WATCHTOWER';
@@ -247,7 +247,7 @@ export const generateDiscourseContentFrontend = async (
   settings: AppSettings
 ) => {
   // Switch to Flash for everything to save quota (1500 RPD vs 50 RPD for Pro)
-  const model = "gemini-3-flash-preview";
+  const model = "gemini-3.6-flash";
   const userPreferences = (settings.answerPreferences || []).map(p => p.text).join(', ') || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.';
 
   const prompt = `Tu es un orateur chrétien expérimenté (Témoin de Jéhovah). Prépare un plan détaillé pour un discours biblique.
@@ -275,7 +275,7 @@ export const generateDiscourseContentFrontend = async (
 export const generateDiscourseThemeFrontend = async (
   input: string
 ) => {
-  const model = "gemini-3-flash-preview";
+  const model = "gemini-3.6-flash";
   
   const prompt = `Génère un thème de discours biblique accrocheur et profond basé sur les publications des Témoins de Jéhovah.
   Critères de l'utilisateur (optionnel) : "${input || 'Aucun critère spécifique'}".
