@@ -3,7 +3,8 @@ import { GoogleGenAI } from '@google/genai';
 import { kv } from '@vercel/kv';
 import * as cheerio from 'cheerio';
 import axios from 'axios';
-import axiosRetry from 'axios-retry';
+import axiosRetryPkg from 'axios-retry';
+const axiosRetry = (typeof axiosRetryPkg === 'function') ? axiosRetryPkg : axiosRetryPkg.default;
 import { convert } from 'html-to-text';
 
 axiosRetry(axios, { retries: 3, retryDelay: axiosRetry.exponentialDelay });
@@ -21,27 +22,17 @@ const scraper = metascraper([
 ]);
 
 // Helper for retrying Gemini calls with automatic model fallback on quota error
-async function withRetryAndFallback(primaryFn, fallbackFn, retries = 2, delay = 1000) {
+async function withRetryAndFallback(primaryFn, fallbackFn, retries = 4, delay = 2000) {
   try {
     return await primaryFn();
   } catch (error) {
     const errorStr = String(error?.message || error);
-    const isQuotaError = errorStr.includes('429') || errorStr.includes('RESOURCE_EXHAUSTED') || errorStr.includes('quota') || errorStr.includes('limit') || errorStr.includes('Too Many Requests');
+    const isRetryableError = errorStr.includes('503') || errorStr.includes('UNAVAILABLE') || errorStr.includes('high demand') || errorStr.includes('429') || errorStr.includes('RESOURCE_EXHAUSTED') || errorStr.includes('quota') || errorStr.includes('Too Many Requests');
     
-    if (isQuotaError && fallbackFn) {
-      console.warn("[Quota Exceeded on Pro] Bascule automatique vers gemini-flash-latest...");
-      try {
-        return await fallbackFn();
-      } catch (fallbackError) {
-        console.error("Fallback vers gemini-flash-latest a également échoué:", fallbackError?.message || fallbackError);
-        throw fallbackError;
-      }
-    }
-
-    const isUnavailableError = errorStr.includes('503') || errorStr.includes('UNAVAILABLE') || errorStr.includes('high demand');
-    if (isUnavailableError && retries > 1) {
+    if (isRetryableError && retries > 0) {
+      console.warn(`[Rate Limit / Unavailable] Retrying... (${retries} attempts left)`);
       await new Promise(resolve => setTimeout(resolve, delay));
-      return withRetryAndFallback(primaryFn, fallbackFn, retries - 1, delay * 2);
+      return withRetryAndFallback(primaryFn, fallbackFn, retries - 1, delay * 1.5);
     }
     throw error;
   }
@@ -83,7 +74,7 @@ export default async function handler(req, res) {
   let isConfirmMode = false;
   try {
     const body = req.body || {};
-    const { questionOrSubject, settings, confirmMode, contentOptions, part } = body;
+    let { questionOrSubject, settings, confirmMode, contentOptions, part } = body;
     if (confirmMode) isConfirmMode = true;
 
     if (!questionOrSubject && !confirmMode) {
@@ -103,7 +94,10 @@ export default async function handler(req, res) {
     let metadata = {};
 
     // Check if input is a direct URL
-    const isDirectUrl = questionOrSubject && questionOrSubject.match(/^https?:\/\//);
+    const isDirectUrl = questionOrSubject && (questionOrSubject.match(/^https?:\/\//) || questionOrSubject.trim().startsWith("jw.org") || questionOrSubject.trim().startsWith("wol.jw.org"));
+    if (isDirectUrl && !questionOrSubject.startsWith("http")) {
+      questionOrSubject = "https://" + questionOrSubject.trim();
+    }
 
     // --- PHASE 1: GROUNDING (Parallel Search via Google Search ONLY) ---
     try {
@@ -133,16 +127,23 @@ export default async function handler(req, res) {
           const searchPromptWol = `Recherche sur Google l'article le plus pertinent sur le site https://wol.jw.org/fr/wol/h/r30/lp-f pour le sujet : "${questionOrSubject}" en langue "${userLanguage}".`;
           const searchPromptJw = `Recherche sur Google l'article le plus pertinent sur le site https://www.jw.org/fr/rechercher/?q= pour le sujet : "${questionOrSubject}" en langue "${userLanguage}".`;
           
-          const [wolResult, jwResult] = await Promise.allSettled([
-            withRetryAndFallback(
-              () => ai.models.generateContent({ model: 'gemini-pro-latest', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } }),
-              () => ai.models.generateContent({ model: 'gemini-flash-latest', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } })
-            ),
-            withRetryAndFallback(
-              () => ai.models.generateContent({ model: 'gemini-pro-latest', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } }),
-              () => ai.models.generateContent({ model: 'gemini-flash-latest', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } })
-            )
-          ]);
+          let wolResult = { status: 'rejected' };
+          let jwResult = { status: 'rejected' };
+          try {
+             const wolRes = await withRetryAndFallback(
+              () => ai.models.generateContent({ model: 'gemini-2.5-flash', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } }),
+              () => ai.models.generateContent({ model: 'gemini-2.5-flash', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } })
+             );
+             wolResult = { status: 'fulfilled', value: wolRes };
+          } catch(e) { console.error(e); }
+          
+          try {
+             const jwRes = await withRetryAndFallback(
+              () => ai.models.generateContent({ model: 'gemini-2.5-flash', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } }),
+              () => ai.models.generateContent({ model: 'gemini-2.5-flash', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } })
+             );
+             jwResult = { status: 'fulfilled', value: jwRes };
+          } catch(e) { console.error(e); }
           
           const extractUrl = (text) => {
             if (!text) return null;
@@ -222,13 +223,13 @@ export default async function handler(req, res) {
               
               // Extract title specifically for jw.org if possible
               let extractedTitle = $('header h1').text().trim();
-              if (!extractedTitle) extractedTitle = meta.title || "";
+              if (!extractedTitle) extractedTitle = meta.title || $('title').text() || "";
               
               // Targeted extraction for jw.org/wol.jw.org articles
               let articleContent = '';
-              const jwContentNodes = $('#articleArticle, .syn-body');
+              const jwContentNodes = $('.docSubContent, #article, main');
               if (jwContentNodes.length > 0) {
-                  jwContentNodes.find('p').each((index, element) => {
+                  jwContentNodes.first().find('p').each((index, element) => {
                       articleContent += $(element).text().trim() + '\n\n';
                   });
               }
@@ -236,6 +237,9 @@ export default async function handler(req, res) {
               let text = articleContent.trim();
               
               let firstImage = meta.image || "";
+              if (!firstImage) {
+                firstImage = $('meta[property="og:image"]').attr('content') || "";
+              }
               if (!firstImage) {
                 const rootForImg = jwContentNodes.length > 0 ? jwContentNodes : $('article, main, #article, body');
                 const img = rootForImg.find('img').first();
@@ -356,6 +360,7 @@ export default async function handler(req, res) {
       Titre extrait : "${metadata.title || ''}"
       Description extraite : "${metadata.description || ''}"
       Contexte extrait : "${scrapedContent.substring(0, 4000)}..."
+      Image URL trouvée par le scraper : "${metadata.imageUrl || ''}"
       
       INSTRUCTIONS :
       1. Identifie précisément l'image principale de l'article.
@@ -366,36 +371,49 @@ export default async function handler(req, res) {
       Renvoie un objet JSON avec :
       - previewTitle: Titre de l'article
       - previewSummary: Bref résumé (2 phrases max)
-      - previewImage: URL de l'image (utilise [IMAGE_URL: ...] si présent dans le contexte)
+      - previewImage: L'URL de l'image (utilise EXACTEMENT l'"Image URL trouvée par le scraper" ci-dessus sans rajouter de texte autour)
       - previewInfos: Source ou date
       - theme: Le thème de l'article
       - mainTheme: Le thème principal ou la leçon centrale
-      - keyVerse: Le verset clé (ex: "Psaume 119:105")
+      - keyVerse: Le verset clé PRINCIPAL mis en avant dans l'article (s'il n'y en a pas d'évident, cherche le verset thème ou le premier verset cité. ex: "Proverbes 14:15")
       - url: "${articleUrl}"
       
       Renvoie UNIQUEMENT du JSON valide.`;
 
       const config = { responseMimeType: 'application/json' };
       if (!scrapedContent) {
-        config.tools = [{ googleSearch: {} }];
+        // config.tools = [{ googleSearch: {} }]; // Tool use with a response mime type: application/json is unsupported
       }
 
       try {
         const result = await withRetryAndFallback(
           () => ai.models.generateContent({
-            model: 'gemini-pro-latest',
+            model: 'gemini-2.5-flash',
             contents: previewPrompt,
             config
           }),
           () => ai.models.generateContent({
-            model: 'gemini-flash-latest',
+            model: 'gemini-2.5-flash',
             contents: previewPrompt,
-            config
+            config: { responseMimeType: 'application/json' }
           })
         );
         
         res.setHeader('Content-Type', 'application/json');
-return res.send(result.text);
+
+        try {
+            let jsonOutput = JSON.parse(result.text.replace(/^\s*```json\s*/g, '').replace(/\s*```\s*$/g, '').trim());
+            if (metadata.imageUrl && !jsonOutput.previewImage) {
+                jsonOutput.previewImage = metadata.imageUrl;
+            } else if (metadata.imageUrl && jsonOutput.previewImage && !jsonOutput.previewImage.startsWith('http')) {
+                jsonOutput.previewImage = metadata.imageUrl;
+            }
+            return res.json(jsonOutput);
+        } catch (parseError) {
+            console.error("Failed to parse JSON from AI, returning raw or fallback:", parseError);
+            return res.send(result.text);
+        }
+
       } catch (e) {
         console.warn("Preview generation failed, falling back to scraped metadata:", e);
         const fallbackJson = {
@@ -432,9 +450,11 @@ return res.send(result.text);
     3. Si le contexte est vide, ignore le scraping et utilise UNIQUEMENT le contenu brut fourni par la recherche Google (Grounding).
     4. OBLIGATOIRE : Commence TOUJOURS ta réponse par un UNIQUE grand titre (H1) reprenant le thème exact : "# ${themeTitle}", suivi immédiatement sur la ligne suivante de la date du jour en italique : "*${today}*". N'écris ce titre et cette date qu'UNE SEULE FOIS au tout début.
     5. SI LE TEXTE SCRAPPÉ CONTIENT LA BALISE [IMAGE_URL: url], TU DOIS ABSOLUMENT AFFICHER CETTE IMAGE au tout début de ton texte (juste après la date) en utilisant le Markdown : ![Image de l'article](url).
-    
+        
     ${contentInclusionInstructions}
     
+    ATTENTION AUX QUESTIONS : S'il y a des questions dans le texte (soit entre les paragraphes comme pour la Tour de Garde ou l'étude biblique de l'assemblée, soit à la fin), TU DOIS LES TROUVER ET Y RÉPONDRE spécifiquement.
+
     Structure et Mise en forme de la réponse (OBLIGATOIRE) :
     1. Introduction directe.
     2. Pour chaque point clé ou question abordée, utilise une structure avec ces trois catégories exactes :
@@ -451,16 +471,17 @@ return res.send(result.text);
     ${diagnostic}`;
 
     // Stream Generation
+    const config = (!scrapedContent) ? { tools: [{ googleSearch: {} }] } : {};
     const stream = await withRetryAndFallback(
       () => ai.models.generateContentStream({
-        model: 'gemini-pro-latest',
+        model: 'gemini-2.5-flash',
         contents: prompt,
-        config: { tools: [{ googleSearch: {} }] }
+        config
       }),
       () => ai.models.generateContentStream({
-        model: 'gemini-flash-latest',
+        model: 'gemini-2.5-flash',
         contents: prompt,
-        config: { tools: [{ googleSearch: {} }] }
+        config
       })
     );
 
@@ -486,7 +507,7 @@ return res.send(result.text);
     
     const errorStr = String(error?.message || error);
     if (errorStr.includes('429') || errorStr.includes('RESOURCE_EXHAUSTED') || errorStr.includes('Too Many Requests') || errorStr.includes('exceeded your current quota')) {
-        errorMessage = "⚠️ Quota dépassé : Vous avez atteint la limite de l'API. Veuillez vérifier votre plan ou réessayer plus tard.";
+        errorMessage = "QUOTA ERROR: " + errorStr;
     } else if (errorStr.includes('503') || errorStr.includes('UNAVAILABLE') || errorStr.includes('high demand')) {
         errorMessage = "⚠️ Surcharge : L'IA est actuellement très sollicitée. Veuillez patienter et réessayer dans quelques instants.";
     }

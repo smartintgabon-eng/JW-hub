@@ -21,8 +21,9 @@ import { get } from '@vercel/edge-config';
 import { format } from 'date-fns';
 import { v4 as uuidv4 } from 'uuid';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const isESM = typeof import.meta !== 'undefined' && import.meta.url;
+const currentFileName = isESM ? fileURLToPath(import.meta.url) : __filename;
+const currentDirName = isESM ? path.dirname(currentFileName) : __dirname;
 
 async function startServer() {
   const app = express();
@@ -84,9 +85,9 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(path.join(__dirname, 'dist')));
+    app.use(express.static(path.join(currentDirName, 'dist')));
     app.get('*', (req, res) => {
-      res.sendFile(path.join(__dirname, 'dist', 'index.html'));
+      res.sendFile(path.join(currentDirName, 'dist', 'index.html'));
     });
   }
 

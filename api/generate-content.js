@@ -3,7 +3,8 @@ import { GoogleGenAI } from '@google/genai';
 import { kv } from '@vercel/kv';
 import * as cheerio from 'cheerio';
 import axios from 'axios';
-import axiosRetry from 'axios-retry';
+import axiosRetryPkg from 'axios-retry';
+const axiosRetry = (typeof axiosRetryPkg === 'function') ? axiosRetryPkg : axiosRetryPkg.default;
 import { convert } from 'html-to-text';
 
 axiosRetry(axios, { retries: 3, retryDelay: axiosRetry.exponentialDelay });
@@ -30,27 +31,17 @@ const scraperAxios = axios.create({
 });
 
 // Helper for retrying Gemini calls with automatic model fallback on quota error
-async function withRetryAndFallback(primaryFn, fallbackFn, retries = 2, delay = 1000) {
+async function withRetryAndFallback(primaryFn, fallbackFn, retries = 4, delay = 2000) {
   try {
     return await primaryFn();
   } catch (error) {
     const errorStr = String(error?.message || error);
-    const isQuotaError = errorStr.includes('429') || errorStr.includes('RESOURCE_EXHAUSTED') || errorStr.includes('quota') || errorStr.includes('limit') || errorStr.includes('Too Many Requests');
+    const isRetryableError = errorStr.includes('503') || errorStr.includes('UNAVAILABLE') || errorStr.includes('high demand') || errorStr.includes('429') || errorStr.includes('RESOURCE_EXHAUSTED') || errorStr.includes('quota') || errorStr.includes('Too Many Requests');
     
-    if (isQuotaError && fallbackFn) {
-      console.warn("[Quota Exceeded on Pro] Bascule automatique vers gemini-flash-latest...");
-      try {
-        return await fallbackFn();
-      } catch (fallbackError) {
-        console.error("Fallback vers gemini-flash-latest a également échoué:", fallbackError?.message || fallbackError);
-        throw fallbackError;
-      }
-    }
-
-    const isUnavailableError = errorStr.includes('503') || errorStr.includes('UNAVAILABLE') || errorStr.includes('high demand');
-    if (isUnavailableError && retries > 1) {
+    if (isRetryableError && retries > 0) {
+      console.warn(`[Rate Limit / Unavailable] Retrying... (${retries} attempts left)`);
       await new Promise(resolve => setTimeout(resolve, delay));
-      return withRetryAndFallback(primaryFn, fallbackFn, retries - 1, delay * 2);
+      return withRetryAndFallback(primaryFn, fallbackFn, retries - 1, delay * 1.5);
     }
     throw error;
   }
@@ -111,19 +102,20 @@ export default async function handler(req, res) {
     const userLanguage = settings?.language || 'fr';
     const userPreferences = (settings?.answerPreferences || []).map(p => p.text).join(', ') || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.';
     const today = new Date().toLocaleDateString(userLanguage, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-    const themeTitle = input || theme || "Analyse";
+    let themeTitle = theme || (type === "MINISTRY" ? "Cahier de Réunion" : input || "Analyse");
+    if (type === "MINISTRY" && !theme) { themeTitle = "Cahier de Réunion"; }
 
     const contentToAnalyze = manualText || input || text;
     const contentString = Array.isArray(contentToAnalyze) ? contentToAnalyze.join('\n') : contentToAnalyze;
     
     // Determine if we should use search/scraping
     const isManualText = !!manualText;
-    const urlMatch = contentString && !isManualText ? contentString.match(/https?:\/\/[^\s]+/) : null;
+    const urlMatch = contentString && !isManualText ? contentString.match(/https?:\/\/[^\s]+/g) : null;
     const withSearch = !isManualText && (!!urlMatch || (contentOptions && contentOptions.includeArticles) || (articleReferences && articleReferences.length > 0));
     
     let diagnostic = isManualText ? "Diagnostic : [Analyse de texte manuel]" : "Diagnostic : [Recherche]";
     let scrapedContent = "";
-    let finalThemeTitle = themeTitle || "Analyse";
+    let finalThemeTitle = themeTitle || (type === "MINISTRY" ? "Cahier de Réunion" : "Analyse");
     if (finalThemeTitle.startsWith('http')) {
         finalThemeTitle = "Analyse de l'article";
     }
@@ -135,10 +127,16 @@ export default async function handler(req, res) {
         const groundingCacheKey = `grounding:${input || theme}:${userLanguage}`;
 
         if (urlMatch) {
-            urlsToScrape.push(urlMatch[0]);
-        } else if (articleReferences && articleReferences.length > 0) {
-            urlsToScrape.push(articleReferences[0]);
-        } else {
+            urlsToScrape.push(...urlMatch);
+        }
+        if (articleReferences && articleReferences.length > 0) {
+            urlsToScrape.push(...articleReferences);
+        }
+        
+        // Remove duplicates
+        urlsToScrape = [...new Set(urlsToScrape)];
+        
+        if (urlsToScrape.length === 0) {
            // 1. Check if we already have the URLs cached for this exact query
            if (process.env.KV_REST_API_URL && process.env.KV_REST_API_TOKEN) {
              try {
@@ -158,16 +156,23 @@ export default async function handler(req, res) {
              const searchPromptWol = `Recherche sur Google l'article le plus pertinent sur le site https://wol.jw.org/fr/wol/h/r30/lp-f pour le sujet : "${input || theme}" en langue "${userLanguage}".`;
              const searchPromptJw = `Recherche sur Google l'article le plus pertinent sur le site https://www.jw.org/fr/rechercher/?q= pour le sujet : "${input || theme}" en langue "${userLanguage}".`;
              
-             const [wolResult, jwResult] = await Promise.allSettled([
-               withRetryAndFallback(
-                 () => ai.models.generateContent({ model: 'gemini-pro-latest', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } }),
-                 () => ai.models.generateContent({ model: 'gemini-flash-latest', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } })
-               ),
-               withRetryAndFallback(
-                 () => ai.models.generateContent({ model: 'gemini-pro-latest', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } }),
-                 () => ai.models.generateContent({ model: 'gemini-flash-latest', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } })
-               )
-             ]);
+             let wolResult = { status: 'rejected' };
+          let jwResult = { status: 'rejected' };
+          try {
+             const wolRes = await withRetryAndFallback(
+              () => ai.models.generateContent({ model: 'gemini-2.5-flash', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } }),
+              () => ai.models.generateContent({ model: 'gemini-2.5-flash', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } })
+             );
+             wolResult = { status: 'fulfilled', value: wolRes };
+          } catch(e) { console.error(e); }
+          
+          try {
+             const jwRes = await withRetryAndFallback(
+              () => ai.models.generateContent({ model: 'gemini-2.5-flash', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } }),
+              () => ai.models.generateContent({ model: 'gemini-2.5-flash', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } })
+             );
+             jwResult = { status: 'fulfilled', value: jwRes };
+          } catch(e) { console.error(e); }
             
              const extractUrl = (text) => {
                if (!text) return null;
@@ -419,18 +424,18 @@ Langue: ${userLanguage}
 ${articleReferences && articleReferences.length > 0 ? `Références articles: ${articleReferences.join(', ')}` : ''}
 CONTEXTE SCRAPPÉ (si dispo): "${scrapedContent}"
 
-INSTRUCTIONS CRUCIALES :
-1. Ton but principal est de FOURNIR LES RÉPONSES AUX QUESTIONS posées dans le texte source. Ne te contente SURTOUT PAS de répéter le texte.
-2. Utilise le contexte scrappé comme source principale si disponible, sinon utilise le texte fourni.
-3. SI LE TEXTE SCRAPPÉ CONTIENT LA BALISE [IMAGE_URL: url], TU DOIS ABSOLUMENT AFFICHER CETTE IMAGE au tout début de ton texte (juste après la date) en utilisant le Markdown : ![Image de l'article](url).
-4. OBLIGATION DE MISE EN FORME ET DE STRUCTURE POUR CHAQUE QUESTION :
-   - Les Titres de questions doivent commencer par un chiffre (ex: 1. Pourquoi...) ou être en majuscules pour les sections principales.
-   - Sous chaque question, tu dois utiliser une liste à puces avec EXACTEMENT ces trois catégories (en gras) :
-     * **Réponses (Informations Clés)** : Trouve la réponse directe, exacte et doctrinale à la question. TOUTE CETTE RÉPONSE DOIT ÊTRE FORMATÉE EN ITALIQUE (*texte en italique*).
-     * **Commentaires** : Explique ou développe l'idée avec des mots simples pour qu'elle soit facile à exprimer ou à partager à l'oral.
-     * **Applications** : Explique concrètement comment cette vérité ou cette réponse change notre vie quotidienne, notre façon de penser ou notre confiance en Jéhovah.
-5. Utilise le Gras (**Texte**) pour faire ressortir les mots importants à l'intérieur des phrases.
-Format Markdown strict requis pour la hiérarchie et la lisibilité.`;
+INSTRUCTIONS CRUCIALES POUR LES RÉUNIONS ET ÉTUDES (Tour de Garde, Étude de l'Assemblée, etc.) :
+1. LE TEXTE DE L'ARTICLE EST DÉJÀ FOURNI dans le "Contenu source" ou le "CONTEXTE SCRAPPÉ". Ne cherche pas sur internet. Utilise uniquement ce texte, ne te plains pas de ne pas avoir le texte entier. Fais de ton mieux avec ce qui t'es fourni.
+2. Ton but principal est de FOURNIR LES RÉPONSES DÉTAILLÉES AUX QUESTIONS qui se trouvent dans l'article.
+3. DANS LE TEXTE, repère chaque question numérotée (ex: "1-2. a) Quelles décisions...", "3. Pourquoi..."). REPRENDS EXACTEMENT CES QUESTIONS ET RÉPONDS-Y UNE PAR UNE en te basant sur le paragraphe correspondant.
+4. SI LE TEXTE CONTIENT LA BALISE [IMAGE_URL: url], AFFICHE CETTE IMAGE au tout début de ton texte (juste après la date) : ![Image de l'article](url).
+5. OBLIGATION DE MISE EN FORME ET DE STRUCTURE POUR CHAQUE QUESTION :
+   - Recopie la question exacte avec son numéro (ex: **1-2. a) Quelles décisions...**)
+   - Sous chaque question recopiée, utilise une liste à puces avec EXACTEMENT ces trois catégories (en gras) :
+     * **Réponses (Informations Clés)** : Trouve la réponse directe et doctrinale dans le paragraphe. TOUTE CETTE RÉPONSE DOIT ÊTRE FORMATÉE EN ITALIQUE (*texte en italique*).
+     * **Commentaires** : Explique ou développe l'idée avec des mots simples pour faciliter la participation orale.
+     * **Applications** : Explique concrètement comment cette vérité change notre vie quotidienne, notre façon de penser ou notre confiance en Jéhovah.
+Format Markdown strict requis. N'UTILISE AUCUNE BALISE HTML.`;
     } else if (type === 'MINISTRY') {
         prompt = `OBLIGATOIRE : Commence TOUJOURS ta réponse par un UNIQUE grand titre (H1) reprenant le thème exact : "# ${finalThemeTitle}", suivi immédiatement sur la ligne suivante de la date du jour en italique : "*${today}*". N'écris ce titre et cette date qu'UNE SEULE FOIS au tout début.
 
@@ -442,43 +447,24 @@ ${articleReferences && articleReferences.length > 0 ? `Références articles: ${
 CONTEXTE SCRAPPÉ (si dispo): "${scrapedContent}"
 
 INSTRUCTIONS CRUCIALES POUR LE FORMAT DU CAHIER DE RÉUNION :
-Tu dois impérativement utiliser la structure exacte ci-dessous, en reprenant les numéros et les titres exacts du texte source. Ne regroupe SURTOUT PAS sous des titres génériques comme "TRÉSORS DE LA PAROLE DE DIEU" ou "CHERCHONS DES PERLES". Utilise LA STRUCTURE OFFICIELLE EXACTE SUIVANTE (copie ce format tel quel) :
+Tu dois ABSOLUMENT respecter et calquer l'architecture du programme qui t'est fourni dans "Contenu source".
+Analyse le "Contenu source" et repère les grandes sections.
 
+RÈGLE D'OR : NE FAIS SURTOUT PAS un résumé du programme ("Ce discours parlera de...", "Cette partie servira à..."). L'utilisateur veut le CONTENU PRÊT À L'EMPLOI.
+Pour CHAQUE exercice ou discours du programme, tu dois rédiger le CONTENU COMPLET, PRATIQUE et DÉTAILLÉ (le brouillon complet du discours, les idées exactes de présentations, les perles spirituelles avec les versets, etc.).
+SI TU N'AS PAS LE TEXTE SOURCE DES LIVRES OU ARTICLES MENTIONNÉS, TU DOIS INVENTER ET CRÉER CE CONTENU toi-même, de manière réaliste et fidèle aux enseignements bibliques. 
+
+Tu dois TOUJOURS structurer ta réponse en Markdown STANDARD (SANS AUCUNE BALISE HTML) avec les 3 sections suivantes exactes :
 ## 1. JOYAUX DE LA PAROLE DE DIEU
-### 1. [Titre du premier discours d'introduction basé sur le texte source]
-(Résumé du discours d'introduction basé sur le texte)
-
-### 2. Perles spirituelles
-- **[Copier la question exacte du cahier]**
-  - **Réponse :** (Ta réponse)
-- **Quelles perles spirituelles avez-vous tirées de la lecture de la Bible de cette semaine ?**
-  - (Perle 1)
-  - (Perle 2)
-
-### 3. Lecture de la Bible
-(Conseils ou points sur la lecture)
-
+(Rédige ici le brouillon du discours et les réponses pour la première partie, avec des sous-titres ### pour chaque titre de l'exercice)
 ## 2. APPLIQUE-TOI AU MINISTÈRE
-### 4. [Ex: Engage la conversation]
-(Dialogue pratique Proclamateur/Interlocuteur)
-
-### 5. [Ex: Entretiens l'intérêt]
-(Dialogue ou contenu)
-
-### 6. [Ex: Explique tes croyances]
-(S'il s'agit d'un discours, donne : Introduction, Développement, Conclusion)
-
+(Rédige ici les dialogues complets des suggestions de conversation pour la deuxième partie, avec des sous-titres ### pour chaque titre de l'exercice)
 ## 3. VIE CHRÉTIENNE
-### 7. [Titre de la partie, ex: Les étapes de la guérison spirituelle]
-(Résumé ou réponses aux questions)
+(Rédige ici le contenu détaillé, crée des questions et des réponses plausibles pour l'étude biblique de l'assemblée, avec des sous-titres ### pour chaque titre de l'exercice)
 
-### 8. Étude biblique de l'assemblée
-(Questions et réponses des paragraphes)
-- **Question X :** ...
-  - **Réponse :** ...
-
-SI LE TEXTE SCRAPPÉ CONTIENT LA BALISE [IMAGE_URL: url], affiche cette image juste avant "## 1. JOYAUX DE LA PAROLE DE DIEU".
-Ceci est une règle stricte : ne génère RIEN d'autre que cette structure.`;
+Exemple d'attente :
+Pour "Perles spirituelles", ne dis pas "Cette partie encourage à partager...". Tu dois PLUTÔT CHERCHER, INVENTER et FOURNIR 2 ou 3 perles spirituelles (cite le verset + donne l'explication).
+Pour l'"Étude biblique", fournis les questions et les réponses détaillées (invente-les en te basant sur le titre si tu n'as pas le texte du paragraphe).`;
     } else {
         prompt = `Analyse et explication structurée.
 Contenu: "${contentString}"
@@ -492,7 +478,8 @@ INSTRUCTIONS :
 3. Si le contexte est vide, ignore le scraping et utilise UNIQUEMENT le contenu brut fourni.
 4. OBLIGATOIRE : Commence TOUJOURS ta réponse par un UNIQUE grand titre (H1) reprenant le thème exact : "# ${finalThemeTitle}", suivi immédiatement sur la ligne suivante de la date du jour en italique : "*${today}*". N'écris ce titre et cette date qu'UNE SEULE FOIS au tout début.
 5. SI LE TEXTE SCRAPPÉ CONTIENT LA BALISE [IMAGE_URL: url], TU DOIS ABSOLUMENT AFFICHER CETTE IMAGE au tout début de ton texte (juste après la date) en utilisant le Markdown : ![Image de l'article](url).
-6. OBLIGATION DE MISE EN FORME ET DE STRUCTURE :
+6. ATTENTION AUX QUESTIONS : S'il y a des questions dans le texte (soit entre les paragraphes comme pour la Tour de Garde ou l'étude biblique de l'assemblée, soit à la fin), TU DOIS LES TROUVER ET Y RÉPONDRE spécifiquement.
+7. OBLIGATION DE MISE EN FORME ET DE STRUCTURE :
    - Les Titres de questions (s'il y en a) doivent commencer par un chiffre ou être en majuscules pour les sections principales.
    - Sous chaque idée principale ou question, tu dois utiliser une liste à puces avec EXACTEMENT ces trois catégories (en gras) :
      * **Réponses (Informations Clés)** : Trouve la réponse directe, exacte et doctrinale. TOUTE CETTE RÉPONSE DOIT ÊTRE FORMATÉE EN ITALIQUE (*texte en italique*).
@@ -500,7 +487,7 @@ INSTRUCTIONS :
      * **Applications** : Explique concrètement comment cette vérité ou cette réponse change notre vie quotidienne, notre façon de penser ou notre confiance en Jéhovah.
 7. Utilise le Gras (**Texte**) pour faire ressortir les mots importants à l'intérieur des phrases.
 
-Format Markdown strict requis.`;
+Format Markdown strict requis. N'UTILISE AUCUNE BALISE HTML.`;
     }
     
     prompt += `\n\nIMPORTANT : À la toute fin de ta réponse, ajoute cette ligne exacte :\n${diagnostic}`;
@@ -511,12 +498,12 @@ Format Markdown strict requis.`;
     
     const stream = await withRetryAndFallback(
       () => ai.models.generateContentStream({
-        model: 'gemini-pro-latest',
+        model: 'gemini-2.5-flash',
         contents: prompt,
         config
       }),
       () => ai.models.generateContentStream({
-        model: 'gemini-flash-latest',
+        model: 'gemini-2.5-flash',
         contents: prompt,
         config
       })
