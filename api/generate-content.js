@@ -8,18 +8,13 @@ const axiosRetry = (typeof axiosRetryPkg === 'function') ? axiosRetryPkg : axios
 import { convert } from 'html-to-text';
 
 axiosRetry(axios, { retries: 3, retryDelay: axiosRetry.exponentialDelay });
-import metascraper from 'metascraper';
-import metascraperImage from 'metascraper-image';
-import metascraperTitle from 'metascraper-title';
-import metascraperDescription from 'metascraper-description';
-import metascraperUrl from 'metascraper-url';
 
-const scraper = metascraper([
-  metascraperImage(),
-  metascraperTitle(),
-  metascraperDescription(),
-  metascraperUrl()
-]);
+
+
+
+
+
+
 
 const scraperAxios = axios.create({
   timeout: 45000,
@@ -101,8 +96,7 @@ export default async function handler(req, res) {
     
     const userLanguage = settings?.language || 'fr';
     const userPreferences = (settings?.answerPreferences || []).map(p => p.text).join(', ') || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.';
-    const today = new Date().toLocaleDateString(userLanguage, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-    let themeTitle = theme || (type === "MINISTRY" ? "Cahier de Réunion" : input || "Analyse");
+        let themeTitle = theme || (type === "MINISTRY" ? "Cahier de Réunion" : input || "Analyse");
     if (type === "MINISTRY" && !theme) { themeTitle = "Cahier de Réunion"; }
 
     const contentToAnalyze = manualText || input || text;
@@ -244,7 +238,13 @@ export default async function handler(req, res) {
                 const html = response.data;
                 
                 // Extract metadata using metascraper
-                 const meta = await scraper({ html, url });
+                 const $meta = cheerio.load(html);
+                 const meta = {
+                   title: $meta('meta[property="og:title"]').attr('content') || $meta('title').text(),
+                   description: $meta('meta[property="og:description"]').attr('content') || $meta('meta[name="description"]').attr('content'),
+                   image: $meta('meta[property="og:image"]').attr('content'),
+                   url: url
+                 };
                  
                  const $ = cheerio.load(html);
                  
@@ -257,15 +257,68 @@ export default async function handler(req, res) {
                  }
                  
                  // Targeted extraction for jw.org/wol.jw.org articles
+                 $('script, style, nav, footer, header, aside, .navigation, .site-header, .site-footer, .advertisement, .share-options').remove();
+                 
                  let articleContent = '';
                  const jwContentNodes = $('#articleArticle, .syn-body');
+                 let subLinksText = '';
+                 
                  if (jwContentNodes.length > 0) {
-                     jwContentNodes.find('p').each((index, element) => {
-                         articleContent += $(element).text().trim() + '\n\n';
+                     // Extraire les sous-liens pour le cahier de réunion et références
+                     const subLinks = [];
+                     jwContentNodes.find('a').each((i, el) => {
+                         let href = $(el).attr('href');
+                         if (href && (href.includes('/wol/') || href.includes('/jw/'))) {
+                             if (href.startsWith('/')) href = new URL(href, url).href;
+                             if (href.split('#')[0] !== url.split('#')[0]) {
+                                 subLinks.push(href);
+                             }
+                         }
+                     });
+                     
+                     const uniqueSubLinks = [...new Set(subLinks)].slice(0, 8); // Max 8
+                     
+                     if (uniqueSubLinks.length > 0) {
+                        try {
+                            const subPromises = uniqueSubLinks.map(async (subUrl) => {
+                                try {
+                                    const res = await scraperAxios.get(subUrl, { timeout: 15000 });
+                                    if (res.status === 200) {
+                                        const $sub = cheerio.load(res.data);
+                                        $sub('script, style, nav, footer, header, aside, .navigation').remove();
+                                        const subNodes = $sub('#articleArticle, .syn-body');
+                                        if (subNodes.length > 0) {
+                                            let sText = convert(subNodes.html() || "", {
+                                                wordwrap: false,
+                                                selectors: [
+                                                    { selector: 'img', format: 'skip' },
+                                                    { selector: 'a', options: { ignoreHref: true } }
+                                                ]
+                                            });
+                                            return `\n\n--- DOCUMENT ASSOCIÉ / SOUS-LIEN : ${$sub('title').text()} ---\n${sText.trim()}`;
+                                        }
+                                    }
+                                } catch (e) {}
+                                return "";
+                            });
+                            const subResults = await Promise.all(subPromises);
+                            subLinksText = subResults.join('');
+                        } catch(e) {}
+                     }
+
+                     articleContent = convert(jwContentNodes.html() || "", {
+                       wordwrap: false,
+                       selectors: [
+                         { selector: 'img', format: 'skip' },
+                         { selector: 'a', options: { ignoreHref: true } }
+                       ]
                      });
                  }
                  
                  let text = articleContent.trim();
+                 if (subLinksText) {
+                     text += "\n\n" + subLinksText;
+                 }
                  
                  let imageUrl = meta.image || "";
                  if (!imageUrl) {
@@ -358,7 +411,7 @@ export default async function handler(req, res) {
            const validResults = Array.isArray(results) ? results.filter(t => t && t.text && t.text.length > 0) : [];
            
            if (validResults.length > 0) {
-             scrapedContent = validResults.map(t => t.text).join('\n\n---\n\n').substring(0, 15000);
+             scrapedContent = validResults.map(t => t.text).join('\n\n---\n\n').substring(0, 150000);
              const firstValid = validResults.find(t => t.imageUrl || t.title);
              if (firstValid && firstValid.imageUrl) {
                scrapedContent += `\n\n[IMAGE_URL: ${firstValid.imageUrl}]`;
@@ -370,10 +423,7 @@ export default async function handler(req, res) {
            } else {
              diagnostic = `Diagnostic : [Recherche]`;
            }
-        } else {
-           diagnostic = `Diagnostic : [Recherche]`;
         }
-
       } catch (e) {
         console.warn("Grounding failed, falling back to Pure Intelligence:", e);
         diagnostic = `Diagnostic : [Recherche]`;
@@ -385,9 +435,7 @@ export default async function handler(req, res) {
         prompt = `Génère un thème de discours biblique accrocheur et profond basé sur les publications des Témoins de Jéhovah.
 Critères : "${input || 'Aucun'}". Langue : ${userLanguage}. Court et percutant. Ne renvoie QUE le thème, sans aucun autre texte.`;
     } else if (type === 'DISCOURS') {
-        prompt = `OBLIGATOIRE : Commence TOUJOURS ta réponse par un UNIQUE grand titre (H1) reprenant le thème exact : "# ${finalThemeTitle}", suivi immédiatement sur la ligne suivante de la date du jour en italique : "*${today}*". N'écris ce titre et cette date qu'UNE SEULE FOIS au tout début.
-
-Orateur chrétien (TJ). Plan discours biblique.
+        prompt = `Orateur chrétien (TJ). Plan discours biblique.
 Type: ${discoursType}, Thème: "${theme}", Durée: ${time}, Langue: ${userLanguage}.
 Prefs: ${userPreferences}.
 Inclure versets et articles.
@@ -397,9 +445,7 @@ ${pointsToReinforce ? `Points à renforcer: ${pointsToReinforce}` : ''}
 ${strengths ? `Points forts: ${strengths}` : ''}
 ${encouragements ? `Encouragements: ${encouragements}` : ''}`;
     } else if (type === 'PREDICATION') {
-        prompt = `OBLIGATOIRE : Commence TOUJOURS ta réponse par un UNIQUE grand titre (H1) reprenant le thème exact : "# ${finalThemeTitle}", suivi immédiatement sur la ligne suivante de la date du jour en italique : "*${today}*". N'écris ce titre et cette date qu'UNE SEULE FOIS au tout début.
-
-Tu es un proclamateur chrétien (Témoin de Jéhovah) expérimenté.
+        prompt = `Tu es un proclamateur chrétien (Témoin de Jéhovah) expérimenté.
 Prépare une présentation de prédication.
 Type de prédication: ${preachingType || 'Non spécifié'}
 Sujet / Contenu de base: "${contentString}"
@@ -407,66 +453,115 @@ Prefs: ${userPreferences}
 Langue: ${userLanguage}
 ${articleReferences && articleReferences.length > 0 ? `Références articles: ${articleReferences.join(', ')}` : ''}
 CONTEXTE SCRAPPÉ (si dispo): "${scrapedContent}"
-
 INSTRUCTIONS :
 1. Rédige une présentation naturelle, conversationnelle et biblique.
 2. Inclus une question d'introduction, un verset biblique, et une question en suspens.
 3. Utilise le contexte scrappé si pertinent.
 Format Markdown.`;
     } else if (type === 'WATCHTOWER') {
-        prompt = `OBLIGATOIRE : Commence TOUJOURS ta réponse par un UNIQUE grand titre (H1) reprenant le thème exact : "# ${finalThemeTitle}", suivi immédiatement sur la ligne suivante de la date du jour en italique : "*${today}*". N'écris ce titre et cette date qu'UNE SEULE FOIS au tout début.
-
-Tu es un assistant pour l'étude personnelle des Témoins de Jéhovah.
+                                                prompt = `Tu es un assistant pour l'étude personnelle des Témoins de Jéhovah.
 Type d'étude: Étude de La Tour de Garde
 Contenu source (texte collé ou lien): "${contentString}"
 Prefs: ${userPreferences}
 Langue: ${userLanguage}
-${articleReferences && articleReferences.length > 0 ? `Références articles: ${articleReferences.join(', ')}` : ''}
+${articleReferences && articleReferences.length > 0 ? 'Références articles: ' + articleReferences.join(', ') : ''}
 CONTEXTE SCRAPPÉ (si dispo): "${scrapedContent}"
 
-INSTRUCTIONS CRUCIALES POUR LES RÉUNIONS ET ÉTUDES (Tour de Garde, Étude de l'Assemblée, etc.) :
-1. LE TEXTE DE L'ARTICLE EST DÉJÀ FOURNI dans le "Contenu source" ou le "CONTEXTE SCRAPPÉ". Ne cherche pas sur internet. Utilise uniquement ce texte, ne te plains pas de ne pas avoir le texte entier. Fais de ton mieux avec ce qui t'es fourni.
-2. Ton but principal est de FOURNIR LES RÉPONSES DÉTAILLÉES AUX QUESTIONS qui se trouvent dans l'article.
-3. DANS LE TEXTE, repère chaque question numérotée (ex: "1-2. a) Quelles décisions...", "3. Pourquoi..."). REPRENDS EXACTEMENT CES QUESTIONS ET RÉPONDS-Y UNE PAR UNE en te basant sur le paragraphe correspondant.
-4. SI LE TEXTE CONTIENT LA BALISE [IMAGE_URL: url], AFFICHE CETTE IMAGE au tout début de ton texte (juste après la date) : ![Image de l'article](url).
-5. OBLIGATION DE MISE EN FORME ET DE STRUCTURE POUR CHAQUE QUESTION :
-   - Recopie la question exacte avec son numéro (ex: **1-2. a) Quelles décisions...**)
-   - Sous chaque question recopiée, utilise une liste à puces avec EXACTEMENT ces trois catégories (en gras) :
-     * **Réponses (Informations Clés)** : Trouve la réponse directe et doctrinale dans le paragraphe. TOUTE CETTE RÉPONSE DOIT ÊTRE FORMATÉE EN ITALIQUE (*texte en italique*).
-     * **Commentaires** : Explique ou développe l'idée avec des mots simples pour faciliter la participation orale.
-     * **Applications** : Explique concrètement comment cette vérité change notre vie quotidienne, notre façon de penser ou notre confiance en Jéhovah.
-Format Markdown strict requis. N'UTILISE AUCUNE BALISE HTML.`;
-    } else if (type === 'MINISTRY') {
-        prompt = `OBLIGATOIRE : Commence TOUJOURS ta réponse par un UNIQUE grand titre (H1) reprenant le thème exact : "# ${finalThemeTitle}", suivi immédiatement sur la ligne suivante de la date du jour en italique : "*${today}*". N'écris ce titre et cette date qu'UNE SEULE FOIS au tout début.
+INSTRUCTIONS CRUCIALES POUR L'ÉTUDE DE LA TOUR DE GARDE :
+1. LE TEXTE DE L'ARTICLE EST DÉJÀ FOURNI dans le "Contenu source" ou le "CONTEXTE SCRAPPÉ". Ne cherche pas sur internet.
+2. Ton but principal est de FOURNIR LES RÉPONSES DÉTAILLÉES AUX QUESTIONS de l'article.
+3. Repère chaque question numérotée.
+4. Formate EXACTEMENT selon les règles de mise en page et de fond ci-dessous.
 
-Tu es un assistant pour la préparation de la réunion "Vie Chrétienne et Ministère" des Témoins de Jéhovah (Cahier de Réunion).
-Contenu source (texte collé ou lien) contenant le programme de la réunion: "${contentString}"
+1. Le Type de Caractère (La Police et la Mise en forme) :
+- L'italique (*Texte*) : Utilisé SYSTÉMATIQUEMENT pour TOUTES les réponses sous la catégorie "Réponses (Informations Clés)" et pour les réponses de la "Révision finale".
+- Le Gras (**Texte**) : Utilisé pour faire ressortir les mots importants à l'intérieur des phrases (ex: **le Dieu de vérité**, **Créateur**, **entretient la vie**), ainsi que pour les titres des 3 catégories.
+
+2. Le Style de Structure (La mise en page) :
+- La mise en page repose sur une hiérarchie très claire avec des listes à puces imbriquées.
+- Les Titres de questions : Commencent par un chiffre (ex: 1. Pourquoi...) ou sont en majuscules pour les sections principales.
+- Les Puces principales (Ronds vides o) : Introduisent les trois catégories (ex: o **Réponses (Informations Clés) :**).
+- Les Puces secondaires (imbriquées en dessous, avec un retrait et le tiret '-') : Pour lister les éléments précis sous chaque catégorie.
+
+3. La Méthode d'Écriture (Le fond) - Pour chaque question, la méthode consiste à diviser l'analyse en trois piliers concrets :
+- **Réponses (Informations Clés)** [En Italique] : Trouver la réponse directe, exacte et doctrinale à la question posée, souvent basée sur les versets ou le texte de l'article. (TOUT EN ITALIQUE, avec les mots importants en gras).
+- **Commentaires** : Expliquer ou développer l'idée avec des mots simples pour qu'elle soit facile à exprimer ou à partager à l'oral (lors d'une réunion par exemple).
+- **Applications** : Expliquer concrètement comment cette vérité ou cette réponse change notre vie quotidienne, notre façon de penser ou notre confiance en Jéhovah.
+
+Voici le format EXACT attendu :
+
+Voici les réponses aux questions de l'article « [INSÈRE LE TITRE DE L'ARTICLE ICI] ».
+
+1-2. a) Quel don particulier Jéhovah a-t-il fait à Adam et Ève ? b) Comment Adam et Ève auraient-ils dû montrer leur reconnaissance ?
+o **Réponses (Informations Clés) :**
+  - *Jéhovah a fait aux humains le don particulier du **libre arbitre**, c’est-à-dire la capacité à **prendre des décisions**.*
+  - *L’homme a été créé à l’**image de Dieu**, ce qui le différencie des animaux.*
+  - *Ils auraient dû montrer leur reconnaissance en **obéissant aux commandements** simples, poussés par l’**amour**.*
+o **Commentaires :**
+  - Jéhovah n'a pas submergé le premier couple sous une longue liste de lois, il leur a donné des **responsabilités valorisantes** faciles à comprendre.
+  - Notre **obéissance réjouit le cœur** de notre Créateur, c'est comme faire un cadeau à un ami.
+o **Applications :**
+  - Savoir que Jéhovah nous fait confiance change notre façon de penser : nous devons utiliser notre libre arbitre d'une manière qui **l'honore au quotidien**.
+  - Nos **choix de tous les jours** renforcent notre confiance en Jéhovah et prouvent notre reconnaissance.
+
+ATTENTION: TU DOIS RESPECTER CE FORMAT DES 3 PILIERS (Réponses, Commentaires, Applications) AVEC LA LETTRE "o" POUR TOUTES LES QUESTIONS SANS EXCEPTION.
+À la fin de l'article, réponds brièvement à l'encadré "QUE RÉPONDRAIS-TU ?" (Révision finale) s'il y en a un. Ses réponses doivent être intégralement en italique avec des mots-clés en gras.
+Format Markdown strict requis. N'UTILISE AUCUNE BALISE HTML. NE METS PAS LE TITRE H1 ET LA DATE AU DÉBUT.`;
+    } else if (type === 'MINISTRY') {
+                                                                                                prompt = `Tu es un assistant pour la préparation de la réunion "Vie Chrétienne et Ministère" des Témoins de Jéhovah.
+Contenu source (programme de la réunion): "${contentString}"
 Prefs: ${userPreferences}
 Langue: ${userLanguage}
-${articleReferences && articleReferences.length > 0 ? `Références articles: ${articleReferences.join(', ')}` : ''}
+${articleReferences && articleReferences.length > 0 ? 'Références articles: ' + articleReferences.join(', ') : ''}
 CONTEXTE SCRAPPÉ (si dispo): "${scrapedContent}"
 
-INSTRUCTIONS CRUCIALES POUR LE FORMAT DU CAHIER DE RÉUNION :
-Tu dois ABSOLUMENT respecter et calquer l'architecture du programme qui t'est fourni dans "Contenu source".
-Analyse le "Contenu source" et repère les grandes sections.
+INSTRUCTIONS CRUCIALES POUR LE CONTENU ET LA RECHERCHE :
+1. Tu DOIS UTILISER ton outil de recherche Google (Google Search tool) pour trouver les réponses aux questions basées sur les publications (ex: "w07 15/3 11", "lmd", "wcg", etc.). Ajoute "site:wol.jw.org ou site:jw.org" dans tes recherches pour trouver les sources exactes.
+2. Tu dois ABSOLUMENT te baser sur le "Contenu source" (le programme de la réunion) fourni. NE CRÉE PAS DE QUESTIONS OU DE SUJETS AU HASARD.
+RÈGLE D'OR : TU DOIS RÉDIGER LE TEXTE EXACT QUI SERA PRONONCÉ OU UTILISÉ EN RESPECTANT SCRUPULEUSEMENT LE PROGRAMME. NE FAIS SURTOUT PAS un résumé. NE METS PAS LA DATE au début.
 
-RÈGLE D'OR : NE FAIS SURTOUT PAS un résumé du programme ("Ce discours parlera de...", "Cette partie servira à..."). L'utilisateur veut le CONTENU PRÊT À L'EMPLOI.
-Pour CHAQUE exercice ou discours du programme, tu dois rédiger le CONTENU COMPLET, PRATIQUE et DÉTAILLÉ (le brouillon complet du discours, les idées exactes de présentations, les perles spirituelles avec les versets, etc.).
-SI TU N'AS PAS LE TEXTE SOURCE DES LIVRES OU ARTICLES MENTIONNÉS, TU DOIS INVENTER ET CRÉER CE CONTENU toi-même, de manière réaliste et fidèle aux enseignements bibliques. 
+Tu DOIS traiter L'INTÉGRALITÉ des sections présentes dans le "Contenu source". Ne t'arrête surtout pas avant d'avoir traité toutes les parties (y compris APPLIQUE-TOI AU MINISTÈRE et VIE CHRÉTIENNE).
 
-Tu dois TOUJOURS structurer ta réponse en Markdown STANDARD (SANS AUCUNE BALISE HTML) avec les 3 sections suivantes exactes :
-## 1. JOYAUX DE LA PAROLE DE DIEU
-(Rédige ici le brouillon du discours et les réponses pour la première partie, avec des sous-titres ### pour chaque titre de l'exercice)
-## 2. APPLIQUE-TOI AU MINISTÈRE
-(Rédige ici les dialogues complets des suggestions de conversation pour la deuxième partie, avec des sous-titres ### pour chaque titre de l'exercice)
-## 3. VIE CHRÉTIENNE
-(Rédige ici le contenu détaillé, crée des questions et des réponses plausibles pour l'étude biblique de l'assemblée, avec des sous-titres ### pour chaque titre de l'exercice)
+DIRECTIVES STRICTES DE FORMATAGE ET DE STRUCTURE (A RESPECTER POUR CHAQUE QUESTION SANS EXCEPTION) :
+- Les TITRES DES 3 GRANDES SECTIONS PRINCIPALES de la réunion doivent être en MAJUSCULES (ex: JOYAUX DE LA PAROLE DE DIEU, APPLIQUE-TOI AU MINISTÈRE, VIE CHRÉTIENNE).
+- AUCUN H1 (# Titre) ni de date au début. Commence directement par le premier grand titre en majuscules, comme "JOYAUX DE LA PAROLE DE DIEU".
 
-Exemple d'attente :
-Pour "Perles spirituelles", ne dis pas "Cette partie encourage à partager...". Tu dois PLUTÔT CHERCHER, INVENTER et FOURNIR 2 ou 3 perles spirituelles (cite le verset + donne l'explication).
-Pour l'"Étude biblique", fournis les questions et les réponses détaillées (invente-les en te basant sur le titre si tu n'as pas le texte du paragraphe).`;
+POUR TOUTES LES QUESTIONS DE LA RÉUNION SANS EXCEPTION (Perles spirituelles, discussions de la partie Vie Chrétienne, Étude biblique de l'assemblée) :
+TU AS L'INTERDICTION FORMELLE DE RÉPONDRE PAR UN SIMPLE "Réponse :". 
+Chaque réponse à une question DOIT OBLIGATOIREMENT suivre ce Modèle à Trois Piliers, introduit par la lettre "o" :
+
+o **Réponses (Informations Clés) :**
+  - *[Le texte de la réponse doctrinale exacte ici, TOUT EN ITALIQUE. Mets les **mots-clés en gras** (le gras à l'intérieur de l'italique).*
+o **Commentaires :**
+  - [Explication avec des mots simples pour l'oral, sans italique.]
+o **Applications :**
+  - [Comment cette vérité change notre vie quotidienne, notre façon de penser, sans italique.]
+
+Analyse chaque section du programme source et génère le contenu en suivant ces instructions de rédaction :
+
+1. JOYAUX DE LA PAROLE DE DIEU :
+   - Discours d'introduction : Rédige le SCRIPT COMPLET (Discours) basé sur le thème et les références bibliques donnés.
+   - Perles spirituelles : Pour CHAQUE perle (celle du programme et les autres que tu ajoutes), TU DOIS UTILISER LE MODÈLE À TROIS PILIERS DÉCRIT CI-DESSUS.
+
+2. APPLIQUE-TOI AU MINISTÈRE :
+   - Pour CHAQUE partie (Engage la conversation, Entretiens l'intérêt, Discours, etc.), rédige les dialogues complets ou le script du discours en respectant EXACTEMENT le cadre (ex: De maison en maison) et le thème.
+
+3. VIE CHRÉTIENNE :
+   - Pour les discussions avec l'assemblée (ex: vidéos, articles, besoins de l'assemblée) : ATTENTION, ce ne sont PAS des discours ni un dialogue entre deux anciens. Il s'agit d'un frère qui s'adresse à toute l'assemblée de manière interactive et pédagogique. Adopte un ton pédagogique, chaleureux, encourageant et interactif adapté à un frère s'adressant à l'assemblée. Repère la ou les questions EXACTES posées dans le programme et fournis la réponse en UTILISANT OBLIGATOIREMENT LE MODÈLE À TROIS PILIERS DÉCRIT CI-DESSUS. Les commentaires et applications de ces questions doivent refléter cette interaction pédagogique avec l'assemblée.
+   - Pour l'Étude biblique de l'assemblée : fournis les questions exactes du livre et les réponses détaillées en UTILISANT OBLIGATOIREMENT LE MODÈLE À TROIS PILIERS DÉCRIT CI-DESSUS POUR CHAQUE QUESTION.
+
+EXEMPLE PARFAIT DU FORMAT EXIGÉ POUR CHAQUE QUESTION (à reproduire systématiquement) :
+1. Pourquoi peut-on dire que Jéhovah est le Grand Potier ?
+o **Réponses (Informations Clés) :**
+  - *Jéhovah a l'**autorité absolue** sur ses créatures, tout comme le potier a le plein pouvoir sur l'argile.*
+o **Commentaires :**
+  - En fait, il façonne patiemment ceux qui acceptent de se laisser modeler par sa Parole.
+o **Applications :**
+  - Savoir cela renforce notre confiance en Jéhovah : nous devons rester souples et obéissants face à ses conseils.
+
+Format Markdown strict requis. N'UTILISE AUCUNE BALISE HTML. NE METS PAS LA DATE. ASSURE-TOI QUE CHAQUE QUESTION UTILISE LE MODÈLE À TROIS PILIERS SANS EXCEPTION.`;
     } else {
-        prompt = `Analyse et explication structurée.
+                                                prompt = `Analyse et explication structurée.
 Contenu: "${contentString}"
 Prefs: ${userPreferences}
 Langue: ${userLanguage}
@@ -474,56 +569,114 @@ CONTEXTE SCRAPPÉ (si dispo): "${scrapedContent}"
 
 INSTRUCTIONS :
 1. Utilise le contenu scrappé ci-dessus comme source principale.
-2. N'inclus aucune phrase d'introduction ou de métadiscours (ex: "Voici l'analyse", "Voici ma réflexion", "Voici les réponses"). Ne montre pas ton processus de réflexion.
-3. Si le contexte est vide, ignore le scraping et utilise UNIQUEMENT le contenu brut fourni.
-4. OBLIGATOIRE : Commence TOUJOURS ta réponse par un UNIQUE grand titre (H1) reprenant le thème exact : "# ${finalThemeTitle}", suivi immédiatement sur la ligne suivante de la date du jour en italique : "*${today}*". N'écris ce titre et cette date qu'UNE SEULE FOIS au tout début.
-5. SI LE TEXTE SCRAPPÉ CONTIENT LA BALISE [IMAGE_URL: url], TU DOIS ABSOLUMENT AFFICHER CETTE IMAGE au tout début de ton texte (juste après la date) en utilisant le Markdown : ![Image de l'article](url).
-6. ATTENTION AUX QUESTIONS : S'il y a des questions dans le texte (soit entre les paragraphes comme pour la Tour de Garde ou l'étude biblique de l'assemblée, soit à la fin), TU DOIS LES TROUVER ET Y RÉPONDRE spécifiquement.
-7. OBLIGATION DE MISE EN FORME ET DE STRUCTURE :
-   - Les Titres de questions (s'il y en a) doivent commencer par un chiffre ou être en majuscules pour les sections principales.
-   - Sous chaque idée principale ou question, tu dois utiliser une liste à puces avec EXACTEMENT ces trois catégories (en gras) :
-     * **Réponses (Informations Clés)** : Trouve la réponse directe, exacte et doctrinale. TOUTE CETTE RÉPONSE DOIT ÊTRE FORMATÉE EN ITALIQUE (*texte en italique*).
-     * **Commentaires** : Explique ou développe l'idée avec des mots simples pour qu'elle soit facile à exprimer ou à partager à l'oral.
-     * **Applications** : Explique concrètement comment cette vérité ou cette réponse change notre vie quotidienne, notre façon de penser ou notre confiance en Jéhovah.
-7. Utilise le Gras (**Texte**) pour faire ressortir les mots importants à l'intérieur des phrases.
+2. N'inclus aucune phrase d'introduction. Ne montre pas ton processus de réflexion. NE METS PAS DE TITRE H1 ET DE DATE TOUT EN HAUT.
+3. SI LE TEXTE CONTIENT LA BALISE [IMAGE_URL: url], AFFICHE CETTE IMAGE au début : ![Image de l'article](url).
+4. ATTENTION AUX QUESTIONS : S'il y a des questions dans le texte, TU DOIS LES TROUVER ET Y RÉPONDRE spécifiquement.
+
+1. Le Type de Caractère (La Police et la Mise en forme) :
+- L'italique (*Texte*) : Utilisé SYSTÉMATIQUEMENT pour TOUTES les réponses sous la catégorie "Réponses (Informations Clés)".
+- Le Gras (**Texte**) : Utilisé pour faire ressortir les mots importants à l'intérieur des phrases (ex: **le Dieu de vérité**, **Créateur**, **entretient la vie**), ainsi que pour les titres des catégories.
+
+2. Le Style de Structure (La mise en page) :
+- La mise en page repose sur une hiérarchie très claire avec des listes à puces imbriquées.
+- Les Titres de questions : Commencent par un chiffre (ex: 1. Pourquoi... ou 3. Pourquoi...) ou en majuscules.
+- Les Puces principales (Ronds vides o) : Introduisent les trois catégories (ex: o **Réponses (Informations Clés) :**).
+- Les Puces secondaires (imbriquées en dessous, avec un retrait et le tiret '-') : Pour lister les éléments précis.
+
+3. La Méthode d'Écriture (Le fond) - Pour chaque question ou idée, la méthode consiste à diviser l'analyse en trois piliers concrets :
+- **Réponses (Informations Clés)** [En Italique] : Trouver la réponse directe, exacte et doctrinale à la question posée. (TOUT EN ITALIQUE, avec les mots importants en gras).
+- **Commentaires** : Expliquer ou développer l'idée avec des mots simples pour qu'elle soit facile à exprimer ou à partager à l'oral.
+- **Applications** : Expliquer concrètement comment cette vérité ou cette réponse change notre vie quotidienne, notre façon de penser ou notre confiance en Jéhovah.
+
+Voici l'exemple de format attendu pour TOUTES LES QUESTIONS OU IDÉES :
+
+1. Quel est le thème principal ?
+o **Réponses (Informations Clés) :**
+  - *La réponse **directe** et exacte, en italique.*
+o **Commentaires :**
+  - Expliquer ou développer l'idée avec des **mots simples**.
+o **Applications :**
+  - Expliquer concrètement comment cette vérité **change notre vie quotidienne**.
+
+ATTENTION: TU DOIS RESPECTER CE FORMAT DES 3 PILIERS (Réponses, Commentaires, Applications) AVEC LA LETTRE "o" POUR TOUTES LES QUESTIONS SANS EXCEPTION.
 
 Format Markdown strict requis. N'UTILISE AUCUNE BALISE HTML.`;
     }
     
     prompt += `\n\nIMPORTANT : À la toute fin de ta réponse, ajoute cette ligne exacte :\n${diagnostic}`;
 
-    // Stream Generation
-    const config = withSearch ? { tools: [{ googleSearch: {} }] } : {};
-    
-    
-    const stream = await withRetryAndFallback(
-      () => ai.models.generateContentStream({
+    const config = { tools: [{ googleSearch: {} }] };
+        
+    // Étape 1 : Génération du brouillon (Recherche + Première analyse)
+    const initialResponse = await withRetryAndFallback(
+      () => ai.models.generateContent({
         model: 'gemini-2.5-flash',
         contents: prompt,
         config
       }),
-      () => ai.models.generateContentStream({
+      () => ai.models.generateContent({
         model: 'gemini-2.5-flash',
         contents: prompt,
         config
       })
     );
 
-    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-res.setHeader('Transfer-Encoding', 'chunked');
-try {
-  for await (const chunk of stream) {
-    const text = chunk.text;
-    if (text) {
-      res.write(text);
-    }
-  }
-  res.end();
-} catch (e) {
-  console.error("Stream error:", e);
-  res.end();
-}
+    const draftContent = initialResponse.text;
 
+    // Étape 2 : Vérification et Mise en forme finale (Streaming vers l'utilisateur)
+    const verificationPrompt = `Tu es une IA de vérification et de mise en forme experte. Ton rôle est de corriger, améliorer et formater le brouillon généré par une première IA.
+
+CONTENU SOURCE ORIGINAL :
+"${contentString}"
+${scrapedContent ? `\nCONTEXTE SCRAPPÉ : "${scrapedContent}"\n` : ''}
+
+BROUILLON À VÉRIFIER ET À FORMATER :
+"${draftContent}"
+
+INSTRUCTIONS STRICTES :
+1. VÉRIFICATION (Zéro Hallucination) : Vérifie scrupuleusement que le brouillon ne contient AUCUNE information fausse, inventée ou non présente dans les sources (Contenu source ou contexte scrappé). Corrige ou supprime toute affirmation douteuse. La priorité absolue est la fiabilité doctrinale et factuelle.
+2. MISE EN FORME FINALE (Les 3 Piliers) : Applique strictement les règles de mise en forme demandées initialement.
+   - Assure-toi que TOUTES les questions (sans aucune exception, que ce soit pour le Cahier de Réunion ou la Tour de Garde) utilisent le modèle à trois piliers EXACTEMENT sous cette forme :
+o **Réponses (Informations Clés) :**
+  - *[Texte exact de la réponse doctrinale ici, TOUT EN ITALIQUE. Mots importants en **gras**]*
+o **Commentaires :**
+  - [Explication simple avec tes propres mots, sans italique]
+o **Applications :**
+  - [Application concrète, sans italique]
+   - Pour la section "VIE CHRÉTIENNE" du Cahier de Réunion, assure-toi que le ton adopté dans les commentaires/applications est pédagogique, chaleureux et interactif (comme un frère s'adressant à l'assemblée).
+   - Utilise le format Markdown strict. Ne génère AUCUNE balise HTML.
+3. NE METS PAS de phrase d'introduction ni de conclusion indiquant que tu es l'IA de vérification (comme "Voici le texte corrigé"). Renvoie UNIQUEMENT le texte final prêt à être affiché à l'utilisateur.
+
+IMPORTANT : À la toute fin de ta réponse, ajoute cette ligne exacte :
+${diagnostic}`;
+
+    const stream = await withRetryAndFallback(
+      () => ai.models.generateContentStream({
+        model: 'gemini-2.5-flash',
+        contents: verificationPrompt,
+        config: { temperature: 0.2 } // Faible température pour plus de précision et moins d'hallucinations
+      }),
+      () => ai.models.generateContentStream({
+        model: 'gemini-2.5-flash',
+        contents: verificationPrompt,
+        config: { temperature: 0.2 }
+      })
+    );
+
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Transfer-Encoding', 'chunked');
+    try {
+      for await (const chunk of stream) {
+        const text = chunk.text;
+        if (text) {
+          res.write(text);
+        }
+      }
+      res.end();
+    } catch (e) {
+      console.error("Stream error:", e);
+      res.end();
+    }
   } catch (error) {
     console.warn('API Error encountered (handled):', error?.message || error);
     const errorStr = String(error?.message || error);

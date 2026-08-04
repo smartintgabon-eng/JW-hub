@@ -8,18 +8,13 @@ const axiosRetry = (typeof axiosRetryPkg === 'function') ? axiosRetryPkg : axios
 import { convert } from 'html-to-text';
 
 axiosRetry(axios, { retries: 3, retryDelay: axiosRetry.exponentialDelay });
-import metascraper from 'metascraper';
-import metascraperImage from 'metascraper-image';
-import metascraperTitle from 'metascraper-title';
-import metascraperDescription from 'metascraper-description';
-import metascraperUrl from 'metascraper-url';
 
-const scraper = metascraper([
-  metascraperImage(),
-  metascraperTitle(),
-  metascraperDescription(),
-  metascraperUrl()
-]);
+
+
+
+
+
+
 
 // Helper for retrying Gemini calls with automatic model fallback on quota error
 async function withRetryAndFallback(primaryFn, fallbackFn, retries = 4, delay = 2000) {
@@ -217,7 +212,13 @@ export default async function handler(req, res) {
               const html = response.data;
               
               // Extract metadata using metascraper
-              const meta = await scraper({ html, url });
+              const $meta = cheerio.load(html);
+                 const meta = {
+                   title: $meta('meta[property="og:title"]').attr('content') || $meta('title').text(),
+                   description: $meta('meta[property="og:description"]').attr('content') || $meta('meta[name="description"]').attr('content'),
+                   image: $meta('meta[property="og:image"]').attr('content'),
+                   url: url
+                 };
               
               const $ = cheerio.load(html);
               
@@ -226,32 +227,82 @@ export default async function handler(req, res) {
               if (!extractedTitle) extractedTitle = meta.title || $('title').text() || "";
               
               // Targeted extraction for jw.org/wol.jw.org articles
-              let articleContent = '';
-              const jwContentNodes = $('.docSubContent, #article, main');
-              if (jwContentNodes.length > 0) {
-                  jwContentNodes.first().find('p').each((index, element) => {
-                      articleContent += $(element).text().trim() + '\n\n';
-                  });
-              }
-              
-              let text = articleContent.trim();
-              
-              let firstImage = meta.image || "";
-              if (!firstImage) {
-                firstImage = $('meta[property="og:image"]').attr('content') || "";
-              }
-              if (!firstImage) {
-                const rootForImg = jwContentNodes.length > 0 ? jwContentNodes : $('article, main, #article, body');
-                const img = rootForImg.find('img').first();
-                if (img.length) {
-                  const src = img.attr('src');
-                  if (src) {
-                    firstImage = src.startsWith('http') ? src : new URL(src, url).href;
-                  }
-                }
-              }
-              
-              // Fallback to standard extraction if targeting fails or it's not a JW article
+                 $('script, style, nav, footer, header, aside, .navigation, .site-header, .site-footer, .advertisement, .share-options').remove();
+                 
+                 let articleContent = '';
+                 const jwContentNodes = $('#articleArticle, .syn-body');
+                 let subLinksText = '';
+                 
+                 if (jwContentNodes.length > 0) {
+                     // Extraire les sous-liens pour le cahier de réunion et références
+                     const subLinks = [];
+                     jwContentNodes.find('a').each((i, el) => {
+                         let href = $(el).attr('href');
+                         if (href && (href.includes('/wol/') || href.includes('/jw/'))) {
+                             if (href.startsWith('/')) href = new URL(href, url).href;
+                             if (href.split('#')[0] !== url.split('#')[0]) {
+                                 subLinks.push(href);
+                             }
+                         }
+                     });
+                     
+                     const uniqueSubLinks = [...new Set(subLinks)].slice(0, 8); // Max 8
+                     
+                     if (uniqueSubLinks.length > 0) {
+                        try {
+                            const subPromises = uniqueSubLinks.map(async (subUrl) => {
+                                try {
+                                    const res = await scraperAxios.get(subUrl, { timeout: 15000 });
+                                    if (res.status === 200) {
+                                        const $sub = cheerio.load(res.data);
+                                        $sub('script, style, nav, footer, header, aside, .navigation').remove();
+                                        const subNodes = $sub('#articleArticle, .syn-body');
+                                        if (subNodes.length > 0) {
+                                            let sText = convert(subNodes.html() || "", {
+                                                wordwrap: false,
+                                                selectors: [
+                                                    { selector: 'img', format: 'skip' },
+                                                    { selector: 'a', options: { ignoreHref: true } }
+                                                ]
+                                            });
+                                            return `\n\n--- DOCUMENT ASSOCIÉ / SOUS-LIEN : ${$sub('title').text()} ---\n${sText.trim()}`;
+                                        }
+                                    }
+                                } catch (e) {}
+                                return "";
+                            });
+                            const subResults = await Promise.all(subPromises);
+                            subLinksText = subResults.join('');
+                        } catch(e) {}
+                     }
+
+                     articleContent = convert(jwContentNodes.html() || "", {
+                       wordwrap: false,
+                       selectors: [
+                         { selector: 'img', format: 'skip' },
+                         { selector: 'a', options: { ignoreHref: true } }
+                       ]
+                     });
+                 }
+                 
+                 let text = articleContent.trim();
+                 if (subLinksText) {
+                     text += "\n\n" + subLinksText;
+                 }
+                 
+                 let imageUrl = meta.image || "";
+                 if (!imageUrl) {
+                   const rootForImg = jwContentNodes.length > 0 ? jwContentNodes : $('article, main, #article, body');
+                   const img = rootForImg.find('img').first();
+                   if (img.length) {
+                     const src = img.attr('src');
+                     if (src) {
+                       imageUrl = src.startsWith('http') ? src : new URL(src, url).href;
+                     }
+                   }
+                 }
+                 
+                 // Fallback to standard extraction if targeting fails or it's not a JW article
               if (!text) {
                   $('script, style, nav, footer, header, aside, .navigation, .site-header, .site-footer, .advertisement, .share-options').remove();
                   
@@ -302,7 +353,7 @@ export default async function handler(req, res) {
               
               text += mediaLinks;
               
-              const resultObj = { text, imageUrl: firstImage, title: extractedTitle, description: meta.description || "" };
+              const resultObj = { text, imageUrl: imageUrl, title: extractedTitle, description: meta.description || "" };
               
               // Cache the scraped text
               if (text && process.env.KV_REST_API_URL && process.env.KV_REST_API_TOKEN) {
@@ -331,7 +382,7 @@ export default async function handler(req, res) {
         const validResults = Array.isArray(results) ? results.filter(t => t && t.text && t.text.length > 0) : [];
         
         if (validResults.length > 0) {
-          scrapedContent = validResults.map(t => t.text).join('\n\n---\n\n').substring(0, 15000);
+          scrapedContent = validResults.map(t => t.text).join('\n\n---\n\n').substring(0, 150000);
           const firstValid = validResults.find(t => t.imageUrl || t.title);
           if (firstValid) {
             metadata = firstValid;

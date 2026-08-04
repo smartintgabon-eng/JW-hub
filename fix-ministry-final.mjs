@@ -1,34 +1,57 @@
 import fs from 'fs';
 
-let content = fs.readFileSync('new_generate_content.js', 'utf8');
+let content = fs.readFileSync('api/generate-content.js', 'utf8');
 
-const ministryStart = "INSTRUCTIONS CRUCIALES POUR LE FORMAT DU CAHIER DE RÉUNION :";
-const ministryEnd = "NE DÉVIE PAS de ce format.";
+const regex = /INSTRUCTIONS CRUCIALES POUR LE FORMAT DU CAHIER DE RÉUNION :[\s\S]*?Pour l'"Étude biblique", fournis les questions exactes et les réponses que l'assemblée pourrait donner\./;
 
-let startIdx = content.indexOf(ministryStart);
-let endIdx = content.indexOf(ministryEnd, startIdx) + ministryEnd.length;
+const newPrompt = `INSTRUCTIONS CRUCIALES POUR LE FORMAT DU CAHIER DE RÉUNION :
+Tu dois ABSOLUMENT respecter et calquer l'architecture du programme qui t'est fourni dans "Contenu source" et formater ta réponse EXACTEMENT comme l'exemple ci-dessous.
 
-if (startIdx !== -1 && endIdx !== -1) {
-  const newMinistryPrompt = `INSTRUCTIONS CRUCIALES POUR LE FORMAT DU CAHIER DE RÉUNION :
-Tu dois ABSOLUMENT respecter et calquer l'architecture du programme qui t'est fourni dans "Contenu source".
-Analyse le "Contenu source" et repère les grandes sections.
+RÈGLE D'OR : TU DOIS RÉDIGER LE TEXTE EXACT QUI SERA PRONONCÉ. NE FAIS SURTOUT PAS un résumé du programme.
+- Pour les discours (partie 1), rédige le SCRIPT COMPLET ET DÉTAILLÉ.
+- Pour les présentations (partie 2), rédige les dialogues complets.
+- Pour les discussions (partie 3), ce n'est PAS un discours, c'est un frère qui pose des questions à l'assemblée (ex: "Discussion avec l'assemblée"). Fournis les questions et les réponses de l'assemblée.
+- Pour l'Étude biblique de l'assemblée, fournis les questions exactes du livre et les réponses détaillées que l'assemblée donnera.
 
-RÈGLE D'OR : NE FAIS SURTOUT PAS un résumé du programme ("Ce discours parlera de...", "Cette partie servira à..."). L'utilisateur veut le CONTENU PRÊT À L'EMPLOI.
-Pour CHAQUE exercice ou discours du programme, tu dois rédiger le CONTENU COMPLET, PRATIQUE et DÉTAILLÉ (le brouillon complet du discours, les idées exactes de présentations, les perles spirituelles avec les versets, etc.).
-SI TU N'AS PAS LE TEXTE SOURCE DES LIVRES OU ARTICLES MENTIONNÉS, TU DOIS INVENTER ET CRÉER CE CONTENU toi-même, de manière réaliste et fidèle aux enseignements bibliques. 
+Tu dois TOUJOURS structurer ta réponse en Markdown STANDARD avec les 3 sections suivantes exactes et les numéros correspondants à l'article :
 
-Tu dois TOUJOURS structurer ta réponse en Markdown STANDARD (SANS AUCUNE BALISE HTML) avec les 3 sections suivantes exactes :
-## 1. JOYAUX DE LA PAROLE DE DIEU
-(Rédige ici le brouillon du discours et les réponses pour la première partie, avec des sous-titres ### pour chaque titre de l'exercice)
-## 2. APPLIQUE-TOI AU MINISTÈRE
-(Rédige ici les dialogues complets des suggestions de conversation pour la deuxième partie, avec des sous-titres ### pour chaque titre de l'exercice)
-## 3. VIE CHRÉTIENNE
-(Rédige ici le contenu détaillé, crée des questions et des réponses plausibles pour l'étude biblique de l'assemblée, avec des sous-titres ### pour chaque titre de l'exercice)
+1. JOYAUX DE LA PAROLE DE DIEU
+1. Titre du discours (10 min)
+(Discours d'introduction)
+[Rédige le discours complet ici]
 
-Exemple d'attente :
-Pour "Perles spirituelles", ne dis pas "Cette partie encourage à partager...". Tu dois PLUTÔT CHERCHER, INVENTER et FOURNIR 2 ou 3 perles spirituelles (cite le verset + donne l'explication).
-Pour l'"Étude biblique", fournis les questions et les réponses détaillées (invente-les en te basant sur le titre si tu n'as pas le texte du paragraphe).`;
+2. Perles spirituelles (10 min)
+[Question de l'article]
+Réponse : [Réponse détaillée]
+Quelles perles spirituelles avez-vous tirées de la lecture de la Bible de cette semaine ?
+[Donne 2 ou 3 perles : sujet, verset, explication]
 
-  content = content.substring(0, startIdx) + newMinistryPrompt + content.substring(endIdx);
-  fs.writeFileSync('new_generate_content.js', content);
-}
+3. Lecture de la Bible (4 min)
+[Indique le passage et un conseil]
+
+2. APPLIQUE-TOI AU MINISTÈRE
+4. [Titre de la présentation] (4 min)
+(Exposé à deux personnes : Le Proclamateur et l'Interlocuteur)
+Cadre : [Prédication de maison en maison, etc.]
+Le Proclamateur : "..."
+L'Interlocuteur : "..."
+
+3. VIE CHRÉTIENNE
+Cantique [Numéro]
+[Numéro]. [Titre de la partie] (15 min)
+(Discussion avec l'assemblée)
+Introduction : [Texte d'intro]
+Questions sur la vidéo ou le texte :
+[Question 1]
+Réponse : [Réponse]
+
+[Numéro]. Étude biblique de l'assemblée (30 min)
+(Examen du livre...)
+[Question 1]
+Réponse :
+[Réponse détaillée, formatée avec des tirets ou paragraphes]
+
+(FIN DE L'EXEMPLE, tu dois reproduire EXACTEMENT ce format, en utilisant les vrais titres, numéros et temps du programme fourni).`;
+
+content = content.replace(regex, newPrompt);
+fs.writeFileSync('api/generate-content.js', content);

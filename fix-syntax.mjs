@@ -1,7 +1,7 @@
 import fs from 'fs';
-for (const file of ['api/search-content.js', 'api/generate-content.js']) {
-  let content = fs.readFileSync(file, 'utf8');
-  content = content.replace(/\)\),/g, '),');
-  content = content.replace(/\)\)\s*\n/g, ')\n');
-  fs.writeFileSync(file, content);
-}
+let content = fs.readFileSync('api/generate-content.js', 'utf8');
+
+content = content.replace(/\\\`Références articles: /g, "'Références articles: ");
+content = content.replace(/\}\\\`/g, "}'");
+
+fs.writeFileSync('api/generate-content.js', content);
