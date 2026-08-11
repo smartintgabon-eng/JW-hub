@@ -124,6 +124,7 @@ const StudyTool: React.FC<Props> = ({ type, onGenerated, settings, setGlobalLoad
   const [manualText, setManualText] = useState('');
   // Set useManual default based on type: true for WATCHTOWER, false for MINISTRY
   const [useManual, setUseManual] = useState(type === 'WATCHTOWER');
+  const [deepScraping, setDeepScraping] = useState(type === 'MINISTRY');
   const [loading, setLoading] = useState(false);
   const [articleConfirmed, setArticleConfirmed] = useState<any>(null);
   const [streamingText, setStreamingText] = useState<string>(""); // For streaming
@@ -183,7 +184,7 @@ const StudyTool: React.FC<Props> = ({ type, onGenerated, settings, setGlobalLoad
           previewInfos: '' // No infos for manual text
         });
       } else {
-        const data = await performSearch(mainLink, settings, undefined, true);
+        const data = await performSearch(mainLink, settings, { includeArticles: false, includeImages: false, includeVideos: false, includeVerses: false, articleLinks: [], deepScraping }, true);
         setArticleConfirmed(data);
         if (data.url) setMainLink(data.url); // Update with the actual found URL
       }
@@ -213,7 +214,8 @@ const StudyTool: React.FC<Props> = ({ type, onGenerated, settings, setGlobalLoad
           includeImages: false,
           includeVideos: false,
           includeVerses: false,
-          articleLinks: []
+          articleLinks: [],
+          deepScraping
         },
         part,
         undefined,
@@ -295,7 +297,21 @@ const StudyTool: React.FC<Props> = ({ type, onGenerated, settings, setGlobalLoad
                       <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{getLocalizedText(settings, 'extraLinksLabel')}</label>
                       <button onClick={addExtraLink} className="p-2 bg-[var(--btn-color)]/20 text-[var(--btn-color)] rounded-lg hover:bg-[var(--btn-color)]/30"><Plus size={16}/></button>
                     </div>
-                    <div className="space-y-3">
+                    {!useManual && (
+                  <div className="flex items-center gap-3 mt-4 ml-2 mb-4 bg-black/20 p-3 rounded-xl border border-white/5">
+                    <input 
+                      type="checkbox" 
+                      id="deepScraping" 
+                      checked={deepScraping} 
+                      onChange={(e) => setDeepScraping(e.target.checked)}
+                      className="w-4 h-4 accent-[var(--btn-color)]"
+                    />
+                    <label htmlFor="deepScraping" className="text-xs opacity-70 cursor-pointer">
+                      Activer le scraping récursif (inclus les sous-liens)
+                    </label>
+                  </div>
+                )}
+                <div className="space-y-3">
                       {extraLinks.map((link, i) => (
                         <div key={i} className="flex gap-2">
                           <input type="text" value={link} onChange={e => updateExtraLink(i, e.target.value)} placeholder={getLocalizedText(settings, 'extraLinkPlaceholder')} className="flex-1 bg-black/40 border border-white/10 rounded-xl py-3 px-4 focus:border-[var(--btn-color)] outline-none text-sm" />

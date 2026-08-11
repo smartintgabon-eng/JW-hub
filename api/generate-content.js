@@ -34,10 +34,29 @@ async function withRetryAndFallback(primaryFn, fallbackFn, retries = 4, delay = 
     const isRetryableError = errorStr.includes('503') || errorStr.includes('UNAVAILABLE') || errorStr.includes('high demand') || errorStr.includes('429') || errorStr.includes('RESOURCE_EXHAUSTED') || errorStr.includes('quota') || errorStr.includes('Too Many Requests');
     
     if (isRetryableError && retries > 0) {
-      console.warn(`[Rate Limit / Unavailable] Retrying... (${retries} attempts left)`);
-      await new Promise(resolve => setTimeout(resolve, delay));
-      return withRetryAndFallback(primaryFn, fallbackFn, retries - 1, delay * 1.5);
+      console.warn(`[Rate Limit / Unavailable] Retrying... (${retries} attempts left)`, error?.message?.substring(0, 100));
+      let currentDelay = delay;
+      const retryMatch = errorStr.match(/retry in ([\d\.]+)s/i);
+      if (retryMatch && retryMatch[1]) {
+        currentDelay = Math.max(delay, (parseFloat(retryMatch[1]) + 1) * 1000);
+      } else if (errorStr.includes('429') || errorStr.includes('RESOURCE_EXHAUSTED') || errorStr.includes('quota')) {
+        currentDelay = Math.max(delay, 8000); // 8s default for rate limits
+      }
+      console.warn(`Waiting ${currentDelay}ms before retry...`);
+      await new Promise(resolve => setTimeout(resolve, currentDelay));
+      return withRetryAndFallback(primaryFn, fallbackFn, retries - 1, currentDelay * 1.5);
     }
+    
+    // If retries exhausted or not retryable, try fallback
+    if (fallbackFn) {
+        console.warn("[Fallback] Retries exhausted, attempting fallback model...");
+        try {
+            return await fallbackFn();
+        } catch (fbError) {
+            console.error("Fallback also failed.");
+        }
+    }
+    
     throw error;
   }
 }
@@ -155,7 +174,8 @@ export default async function handler(req, res) {
           try {
              const wolRes = await withRetryAndFallback(
               () => ai.models.generateContent({ model: 'gemini-2.5-flash', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } }),
-              () => ai.models.generateContent({ model: 'gemini-2.5-flash', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } })
+              () => ai.models.generateContent({
+            model: 'gemini-1.5-flash', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } })
              );
              wolResult = { status: 'fulfilled', value: wolRes };
           } catch(e) { console.error(e); }
@@ -163,7 +183,8 @@ export default async function handler(req, res) {
           try {
              const jwRes = await withRetryAndFallback(
               () => ai.models.generateContent({ model: 'gemini-2.5-flash', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } }),
-              () => ai.models.generateContent({ model: 'gemini-2.5-flash', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } })
+              () => ai.models.generateContent({
+            model: 'gemini-1.5-flash', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } })
              );
              jwResult = { status: 'fulfilled', value: jwRes };
           } catch(e) { console.error(e); }
@@ -268,7 +289,7 @@ export default async function handler(req, res) {
                      const subLinks = [];
                      jwContentNodes.find('a').each((i, el) => {
                          let href = $(el).attr('href');
-                         if (href && (href.includes('/wol/') || href.includes('/jw/'))) {
+                         if (href && (href.includes('/wol/') || href.includes('/jw/') || href.includes('/fr/'))) {
                              if (href.startsWith('/')) href = new URL(href, url).href;
                              if (href.split('#')[0] !== url.split('#')[0]) {
                                  subLinks.push(href);
@@ -276,17 +297,21 @@ export default async function handler(req, res) {
                          }
                      });
                      
-                     const uniqueSubLinks = [...new Set(subLinks)].slice(0, 8); // Max 8
+                     // Augmentation de la limite à 25 sous-liens pour assurer une capture complète
+                     const isDeepScraping = body.contentOptions?.deepScraping || body.deepScraping || false;
+                     const limit = isDeepScraping ? 25 : 5;
+                     const uniqueSubLinks = [...new Set(subLinks)].slice(0, limit); 
                      
                      if (uniqueSubLinks.length > 0) {
                         try {
-                            const subPromises = uniqueSubLinks.map(async (subUrl) => {
+                            const subResults = [];
+                            for (const subUrl of uniqueSubLinks) {
                                 try {
-                                    const res = await scraperAxios.get(subUrl, { timeout: 15000 });
+                                    const res = await scraperAxios.get(subUrl, { timeout: 20000 });
                                     if (res.status === 200) {
                                         const $sub = cheerio.load(res.data);
                                         $sub('script, style, nav, footer, header, aside, .navigation').remove();
-                                        const subNodes = $sub('#articleArticle, .syn-body');
+                                        const subNodes = $sub('#articleArticle, .syn-body, article, main');
                                         if (subNodes.length > 0) {
                                             let sText = convert(subNodes.html() || "", {
                                                 wordwrap: false,
@@ -295,15 +320,19 @@ export default async function handler(req, res) {
                                                     { selector: 'a', options: { ignoreHref: true } }
                                                 ]
                                             });
-                                            return `\n\n--- DOCUMENT ASSOCIÉ / SOUS-LIEN : ${$sub('title').text()} ---\n${sText.trim()}`;
+                                            subResults.push(`\n\n--- DOCUMENT ASSOCIÉ / SOUS-LIEN : ${$sub('title').text()} ---\n${sText.trim()}`);
                                         }
                                     }
-                                } catch (e) {}
-                                return "";
-                            });
-                            const subResults = await Promise.all(subPromises);
+                                } catch (e) {
+                                    console.warn("Erreur sous-lien:", subUrl, e.message);
+                                }
+                                // Pause de 500ms entre chaque requête pour simuler un comportement humain et éviter le Rate Limiting
+                                await new Promise(resolve => setTimeout(resolve, 500));
+                            }
                             subLinksText = subResults.join('');
-                        } catch(e) {}
+                        } catch(e) {
+                            console.warn("Erreur globale sous-liens:", e.message);
+                        }
                      }
 
                      articleContent = convert(jwContentNodes.html() || "", {
@@ -411,7 +440,7 @@ export default async function handler(req, res) {
            const validResults = Array.isArray(results) ? results.filter(t => t && t.text && t.text.length > 0) : [];
            
            if (validResults.length > 0) {
-             scrapedContent = validResults.map(t => t.text).join('\n\n---\n\n').substring(0, 150000);
+             scrapedContent = validResults.map(t => t.text).join('\n\n---\n\n').substring(0, 300000);
              const firstValid = validResults.find(t => t.imageUrl || t.title);
              if (firstValid && firstValid.imageUrl) {
                scrapedContent += `\n\n[IMAGE_URL: ${firstValid.imageUrl}]`;
@@ -614,8 +643,8 @@ Format Markdown strict requis. N'UTILISE AUCUNE BALISE HTML.`;
         contents: prompt,
         config
       }),
-      () => ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+              () => ai.models.generateContent({
+            model: 'gemini-1.5-flash',
         contents: prompt,
         config
       })
@@ -656,8 +685,8 @@ ${diagnostic}`;
         contents: verificationPrompt,
         config: { temperature: 0.2 } // Faible température pour plus de précision et moins d'hallucinations
       }),
-      () => ai.models.generateContentStream({
-        model: 'gemini-2.5-flash',
+              () => ai.models.generateContentStream({
+            model: 'gemini-1.5-flash',
         contents: verificationPrompt,
         config: { temperature: 0.2 }
       })
