@@ -22,10 +22,13 @@ async function withRetryAndFallback(primaryFn, fallbackFn, retries = 4, delay = 
     return await primaryFn();
   } catch (error) {
     const errorStr = String(error?.message || error);
-    const isRetryableError = errorStr.includes('503') || errorStr.includes('UNAVAILABLE') || errorStr.includes('high demand') || errorStr.includes('429') || errorStr.includes('RESOURCE_EXHAUSTED') || errorStr.includes('quota') || errorStr.includes('Too Many Requests');
+    const isQuotaExhausted = errorStr.includes('free_tier_requests') || errorStr.includes('limit: 20') || errorStr.includes('RequestsPerDay');
+    const isRetryableError = !isQuotaExhausted && (errorStr.includes('503') || errorStr.includes('UNAVAILABLE') || errorStr.includes('high demand') || errorStr.includes('429') || errorStr.includes('RESOURCE_EXHAUSTED') || errorStr.includes('quota') || errorStr.includes('Too Many Requests'));
     
-    if (isRetryableError && retries > 0) {
-      console.warn(`[Rate Limit / Unavailable] Retrying... (${retries} attempts left)`, error?.message?.substring(0, 100));
+    if (isQuotaExhausted) {
+        console.log("[Quota Exhausted] Daily limit reached. Skipping retries and going straight to fallback...");
+    } else if (isRetryableError && retries > 0) {
+      console.log(`[Rate Limit / Unavailable] Retrying... (${retries} attempts left)`, error?.message?.substring(0, 100));
       let currentDelay = delay;
       const retryMatch = errorStr.match(/retry in ([\d\.]+)s/i);
       if (retryMatch && retryMatch[1]) {
@@ -33,18 +36,18 @@ async function withRetryAndFallback(primaryFn, fallbackFn, retries = 4, delay = 
       } else if (errorStr.includes('429') || errorStr.includes('RESOURCE_EXHAUSTED') || errorStr.includes('quota')) {
         currentDelay = Math.max(delay, 8000); // 8s default for rate limits
       }
-      console.warn(`Waiting ${currentDelay}ms before retry...`);
+      console.log(`Waiting ${currentDelay}ms before retry...`);
       await new Promise(resolve => setTimeout(resolve, currentDelay));
       return withRetryAndFallback(primaryFn, fallbackFn, retries - 1, currentDelay * 1.5);
     }
     
-    // If retries exhausted or not retryable, try fallback
+    // If retries exhausted, quota exhausted, or not retryable, try fallback
     if (fallbackFn) {
-        console.warn("[Fallback] Retries exhausted, attempting fallback model...");
+        console.log("[Fallback] Attempting fallback model...");
         try {
             return await fallbackFn();
         } catch (fbError) {
-            console.error("Fallback also failed.");
+            console.log("Fallback also failed.");
         }
     }
     
@@ -131,15 +134,15 @@ export default async function handler(req, res) {
               diagnostic = "Diagnostic : [Grounding en Cache + Scraping]";
             }
           } catch (e) {
-            console.warn("KV Cache read error:", e);
+            console.log("KV Cache read error:", e);
           }
         }
 
         // 2. If no cached URLs, perform the Google Search
         if (urlsToScrape.length === 0) {
           // Parallel search strictly on wol.jw.org and jw.org using Gemini's Google Search tool
-          const searchPromptWol = `Recherche sur Google l'article le plus pertinent sur le site https://wol.jw.org/fr/wol/h/r30/lp-f pour le sujet : "${questionOrSubject}" en langue "${userLanguage}".`;
-          const searchPromptJw = `Recherche sur Google l'article le plus pertinent sur le site https://www.jw.org/fr/rechercher/?q= pour le sujet : "${questionOrSubject}" en langue "${userLanguage}".`;
+          const searchPromptWol = `Recherche sur Google l'article le plus pertinent (utilise \"site:wol.jw.org\") pour le sujet : \"${questionOrSubject}\" en langue \"${userLanguage}\".`;
+          const searchPromptJw = `Recherche sur Google l'article le plus pertinent (utilise \"site:jw.org\") pour le sujet : \"${questionOrSubject}\" en langue \"${userLanguage}\".`;
           
           let wolResult = { status: 'rejected' };
           let jwResult = { status: 'rejected' };
@@ -150,7 +153,7 @@ export default async function handler(req, res) {
             model: 'gemini-1.5-flash', contents: searchPromptWol, config: { tools: [{ googleSearch: {} }] } })
              );
              wolResult = { status: 'fulfilled', value: wolRes };
-          } catch(e) { console.error(e); }
+          } catch(e) { console.log(e); }
           
           try {
              const jwRes = await withRetryAndFallback(
@@ -159,7 +162,7 @@ export default async function handler(req, res) {
             model: 'gemini-1.5-flash', contents: searchPromptJw, config: { tools: [{ googleSearch: {} }] } })
              );
              jwResult = { status: 'fulfilled', value: jwRes };
-          } catch(e) { console.error(e); }
+          } catch(e) { console.log(e); }
           
           const extractUrl = (text) => {
             if (!text) return null;
@@ -187,14 +190,14 @@ export default async function handler(req, res) {
           const wolUrls = extractUrlsFromGrounding(wolResult);
           const jwUrls = extractUrlsFromGrounding(jwResult);
 
-          urlsToScrape = [...new Set([...wolUrls, ...jwUrls].filter(url => url && (url.includes('jw.org') || url.includes('wol.jw.org'))))];
+          urlsToScrape = [...new Set([...wolUrls, ...jwUrls].filter(url => url && (url.includes('jw.org') || url.includes('wol.jw.org')) && !url.includes('/wol/h/') && !url.endsWith('jw.org') && !url.endsWith('jw.org/') && !url.includes('/rechercher/')))];
           
           // Cache the found URLs
           if (urlsToScrape.length > 0 && process.env.KV_REST_API_URL && process.env.KV_REST_API_TOKEN) {
             try {
               await kv.set(groundingCacheKey, urlsToScrape, { ex: 86400 * 7 }); // Cache for 7 days
             } catch (e) {
-              console.warn("KV Cache write error:", e);
+              console.log("KV Cache write error:", e);
             }
           }
         }
@@ -213,7 +216,7 @@ export default async function handler(req, res) {
               const cachedText = await kv.get(scrapeCacheKey);
               if (cachedText) return cachedText;
             } catch (e) {
-              console.warn("KV Cache read error:", e);
+              console.log("KV Cache read error:", e);
             }
           }
 
@@ -294,14 +297,14 @@ export default async function handler(req, res) {
                                         }
                                     }
                                 } catch (e) {
-                                    console.warn("Erreur sous-lien:", subUrl, e.message);
+                                    console.log("Erreur sous-lien:", subUrl, e.message);
                                 }
                                 // Pause de 500ms entre chaque requête pour simuler un comportement humain et éviter le Rate Limiting
                                 await new Promise(resolve => setTimeout(resolve, 500));
                             }
                             subLinksText = subResults.join('');
                         } catch(e) {
-                            console.warn("Erreur globale sous-liens:", e.message);
+                            console.log("Erreur globale sous-liens:", e.message);
                         }
                      }
 
@@ -377,7 +380,7 @@ export default async function handler(req, res) {
                   }
                 }
               } catch (e) {
-                console.warn("Media API fetch failed:", e.message);
+                console.log("Media API fetch failed:", e.message);
               }
               
               text += mediaLinks;
@@ -389,13 +392,13 @@ export default async function handler(req, res) {
                 try {
                   await kv.set(scrapeCacheKey, resultObj, { ex: 86400 * 30 }); // Cache for 30 days
                 } catch (e) {
-                  console.warn("KV Cache write error:", e);
+                  console.log("KV Cache write error:", e);
                 }
               }
               return resultObj;
             }
           } catch (e) {
-            console.warn(`Scraping failed for ${url}:`, e.message);
+            console.log(`Scraping failed for ${url}:`, e.message);
           }
           return { text: "", imageUrl: "", title: "", description: "" };
         });
@@ -404,7 +407,7 @@ export default async function handler(req, res) {
           Promise.all(scrapePromises),
           new Promise((_, reject) => setTimeout(() => reject(new Error('Global Scraping Timeout')), 50000))
         ]).catch(err => {
-          console.warn("Scraping phase timed out or failed:", err.message);
+          console.log("Scraping phase timed out or failed:", err.message);
           return [];
         });
         
@@ -429,7 +432,7 @@ export default async function handler(req, res) {
       }
 
     } catch (e) {
-      console.warn("Grounding failed, falling back to Pure Intelligence:", e);
+      console.log("Grounding failed, falling back to Pure Intelligence:", e);
       diagnostic = `Diagnostic : [Recherche]`;
     }
 
@@ -490,12 +493,12 @@ export default async function handler(req, res) {
             }
             return res.json(jsonOutput);
         } catch (parseError) {
-            console.error("Failed to parse JSON from AI, returning raw or fallback:", parseError);
+            console.log("Failed to parse JSON from AI, returning raw or fallback:", parseError);
             return res.send(result.text);
         }
 
       } catch (e) {
-        console.warn("Preview generation failed, falling back to scraped metadata:", e);
+        console.log("Preview generation failed, falling back to scraped metadata:", e);
         const fallbackJson = {
           previewTitle: metadata.title || "Article trouvé",
           previewSummary: metadata.description || "L'article est prêt pour l'analyse.",
@@ -576,11 +579,11 @@ export default async function handler(req, res) {
       }
       res.end();
     } catch (e) {
-      console.error("Stream error:", e);
+      console.log("Stream error:", e);
       res.end();
     }
   } catch (error) {
-    console.warn('API Error encountered (handled):', error?.message || error);
+    console.log('API Error encountered (handled):', error?.message || error);
     
     // Fallback message requested by user
     let errorMessage = "Désolé, je n'ai pas pu récupérer cette information, veuillez réessayer.";
