@@ -2,6 +2,45 @@
 import { StudyPart, PredicationType, AppSettings, GeneratedStudy } from '../types'; // Import GeneratedStudy type
 import { ContentOptions } from '../components/ContentInclusion';
 
+const extractApiErrorMessage = async (response: Response): Promise<string> => {
+  let rawText = '';
+  try {
+    rawText = (await response.text()).trim();
+  } catch {
+    rawText = '';
+  }
+
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText);
+      if (typeof parsed?.message === 'string' && parsed.message.trim()) {
+        return parsed.message.trim();
+      }
+    } catch {
+      return rawText;
+    }
+  }
+
+  if (response.status === 429) {
+    return "⚠️ Quota Gemini temporairement atteint (429). Veuillez patienter 30 à 60 secondes avant de réessayer.";
+  }
+  if (response.status === 503) {
+    return "⚠️ Surcharge temporaire des serveurs Gemini (503). Veuillez réessayer dans quelques secondes.";
+  }
+  return `Erreur serveur (${response.status}).`;
+};
+
+const isFatalErrorText = (text: string): boolean => {
+  const trimmed = text.trim();
+  return (
+    trimmed.startsWith('⚠️ Quota') ||
+    trimmed.startsWith('⚠️ Surcharge') ||
+    trimmed.startsWith('⚠️ Erreur') ||
+    trimmed.startsWith('QUOTA ERROR:') ||
+    trimmed.startsWith('QUOTA_EXCEEDED:')
+  );
+};
+
 export const callGenerateContentApi = async (
   type: 'WATCHTOWER' | 'MINISTRY' | 'PREDICATION' | 'DISCOURS' | 'DISCOURS_THEME',
   input: string | string[],
@@ -36,16 +75,7 @@ export const callGenerateContentApi = async (
   });
 
   if (!response.ok) {
-    if (response.status === 429) {
-      throw new Error("QUOTA_EXCEEDED: Quota d'IA épuisé. Veuillez patienter quelques minutes.");
-    }
-    let errorData;
-    try {
-      errorData = await response.json();
-    } catch {
-      throw new Error(`Server Error: ${response.status}`);
-    }
-    throw new Error(errorData.message || `API Error: ${response.status}`);
+    throw new Error(await extractApiErrorMessage(response));
   }
 
   // Handle Streaming Response
@@ -63,7 +93,7 @@ export const callGenerateContentApi = async (
         const chunk = decoder.decode(value, { stream: true });
         fullText += chunk;
         
-        if (onStream) {
+        if (onStream && !isFatalErrorText(fullText)) {
           onStream(fullText);
         }
       }
@@ -71,7 +101,10 @@ export const callGenerateContentApi = async (
   } else {
     // Fallback for non-streaming response (e.g. cached JSON)
     const data = await response.json();
-    fullText = data.text || "";
+    fullText = data?.text || "";
+    if (isFatalErrorText(fullText)) {
+      throw new Error(fullText.trim());
+    }
     if (onStream) onStream(fullText);
     
     if (type === 'DISCOURS_THEME') {
@@ -80,11 +113,15 @@ export const callGenerateContentApi = async (
     
     return { 
       text: fullText, 
-      title: data.title || "Generated Content",
-      theme: data.theme,
-      rawSources: data.rawSources,
-      aiExplanation: data.aiExplanation || fullText
+      title: data?.title || "Generated Content",
+      theme: data?.theme,
+      rawSources: data?.rawSources,
+      aiExplanation: data?.aiExplanation || fullText
     };
+  }
+
+  if (!fullText.trim() || isFatalErrorText(fullText)) {
+    throw new Error(fullText.trim() || "Aucune réponse reçue du serveur.");
   }
 
   if (type === 'DISCOURS_THEME') {

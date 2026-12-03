@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Search, Link as LinkIcon, Calendar, Loader2, ShieldCheck, Plus, Minus, Info } from 'lucide-react'; 
 import { StudyPart, GeneratedStudy, AppSettings, AppView } from '../types.ts'; 
 import { generateStudyContent, performSearch } from '../services/geminiService.ts';
+import ContentInclusion, { ContentOptions } from './ContentInclusion.tsx';
 
 interface Props {
   type: 'WATCHTOWER' | 'MINISTRY';
@@ -129,6 +130,13 @@ const StudyTool: React.FC<Props> = ({ type, onGenerated, settings, setGlobalLoad
   const [articleConfirmed, setArticleConfirmed] = useState<any>(null);
   const [streamingText, setStreamingText] = useState<string>(""); // For streaming
   const [error, setError] = useState<string | null>(null);
+  const [contentOptions, setContentOptions] = useState<ContentOptions>({
+    includeArticles: false,
+    includeImages: false,
+    includeVideos: false,
+    includeVerses: true,
+    articleLinks: [],
+  });
 
   useEffect(() => {
     const savedMainLink = localStorage.getItem(`${type}-mainLink`);
@@ -184,7 +192,7 @@ const StudyTool: React.FC<Props> = ({ type, onGenerated, settings, setGlobalLoad
           previewInfos: '' // No infos for manual text
         });
       } else {
-        const data = await performSearch(mainLink, settings, { includeArticles: false, includeImages: false, includeVideos: false, includeVerses: false, articleLinks: [], deepScraping }, true);
+        const data = await performSearch(mainLink, settings, { ...contentOptions, deepScraping }, true);
         setArticleConfirmed(data);
         if (data.url) setMainLink(data.url); // Update with the actual found URL
       }
@@ -198,6 +206,7 @@ const StudyTool: React.FC<Props> = ({ type, onGenerated, settings, setGlobalLoad
 
   const startGeneration = async (part: StudyPart | 'tout') => {
     setLoading(true);
+    setError(null);
     setStreamingText("");
     setGlobalLoadingMessage(`${getLocalizedText(settings, 'generationInProgress')} ${part.replace(/_/g, ' ')}...`);
     
@@ -210,11 +219,7 @@ const StudyTool: React.FC<Props> = ({ type, onGenerated, settings, setGlobalLoad
         combinedInput,
         settings,
         {
-          includeArticles: false,
-          includeImages: false,
-          includeVideos: false,
-          includeVerses: false,
-          articleLinks: [],
+          ...contentOptions,
           deepScraping
         },
         part,
@@ -224,6 +229,9 @@ const StudyTool: React.FC<Props> = ({ type, onGenerated, settings, setGlobalLoad
 
       onGenerated({
         ...study,
+        title: (study.title && study.title !== 'Nouvelle Étude' && study.title !== 'Generated Content')
+          ? study.title
+          : (articleConfirmed?.previewTitle || study.title),
         part: part === 'tout' ? undefined : (part as StudyPart),
         category: type === 'WATCHTOWER' ? 'tour_de_garde' : 'cahier_vie_et_ministere',
         url: useManual ? getLocalizedText(settings, 'manualInput') : mainLink + (extraLinks.length ? ", " + extraLinks.join(", ") : "")
@@ -339,7 +347,15 @@ const StudyTool: React.FC<Props> = ({ type, onGenerated, settings, setGlobalLoad
         ) : (
           <div className="animate-in fade-in zoom-in duration-500 space-y-8">
             <div className="p-8 bg-white/5 border border-white/10 rounded-[2rem] flex flex-col md:flex-row gap-8 items-center">
-              {articleConfirmed.previewImage && <img src={articleConfirmed.previewImage} alt="Article" className="w-32 h-32 rounded-2xl object-cover shadow-xl" />}
+              {articleConfirmed.previewImage && (
+                <img
+                  src={articleConfirmed.previewImage}
+                  alt={articleConfirmed.previewTitle || 'Article'}
+                  referrerPolicy="no-referrer"
+                  onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                  className="w-32 h-32 rounded-2xl object-cover shadow-xl"
+                />
+              )}
               <div className="flex-1 text-center md:text-left">
                 <span className="text-[10px] font-black uppercase text-[var(--btn-color)] tracking-widest">{getLocalizedText(settings, 'articleIdentified')}</span>
                 <h3 className="text-2xl font-black mt-1 uppercase tracking-tight">{articleConfirmed.previewTitle || articleConfirmed.title}</h3>
@@ -370,6 +386,10 @@ const StudyTool: React.FC<Props> = ({ type, onGenerated, settings, setGlobalLoad
               <button onClick={() => setArticleConfirmed(null)} className="text-xs font-bold opacity-30 hover:opacity-100 uppercase underline">{getLocalizedText(settings, 'change')}</button>
             </div>
 
+            <ContentInclusion options={contentOptions} onChange={setContentOptions} />
+
+            {error && <div className="p-4 bg-red-400/10 text-red-400 rounded-xl text-xs font-bold">{error}</div>}
+
             {streamingText && (
               <div className="p-6 bg-black/40 border border-white/5 rounded-2xl max-h-60 overflow-y-auto text-sm opacity-80 font-serif leading-relaxed">
                 {streamingText}
@@ -381,8 +401,9 @@ const StudyTool: React.FC<Props> = ({ type, onGenerated, settings, setGlobalLoad
                 {ministryOptions.map(opt => (
                   <button 
                     key={opt.id} 
+                    disabled={loading}
                     onClick={() => startGeneration(opt.id as StudyPart)}
-                    className="p-6 bg-white/5 border border-white/10 rounded-2xl text-left hover:bg-white/10 hover:border-[var(--btn-color)] transition-all group"
+                    className="p-6 bg-white/5 border border-white/10 rounded-2xl text-left hover:bg-white/10 hover:border-[var(--btn-color)] transition-all group disabled:opacity-30"
                   >
                     <h4 className="font-black uppercase text-sm group-hover:text-[var(--btn-color)]">{opt.label}</h4>
                     <p className="text-[10px] opacity-40 mt-1">{opt.desc}</p>
@@ -392,10 +413,11 @@ const StudyTool: React.FC<Props> = ({ type, onGenerated, settings, setGlobalLoad
             ) : (
               <button
                 onClick={() => startGeneration('tout')}
+                disabled={loading}
                 style={{ backgroundColor: 'var(--btn-color)', color: 'var(--btn-text)' }}
-                className="w-full py-8 rounded-2xl font-black uppercase tracking-widest shadow-2xl flex items-center justify-center gap-4 active:scale-95"
+                className="w-full py-8 rounded-2xl font-black uppercase tracking-widest shadow-2xl flex items-center justify-center gap-4 active:scale-95 disabled:opacity-30"
               >
-                <ShieldCheck size={32} />
+                {loading ? <Loader2 className="animate-spin" size={28} /> : <ShieldCheck size={32} />}
                 {getLocalizedText(settings, 'launchFullAnalysis')}
               </button>
             )}

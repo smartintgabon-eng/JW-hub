@@ -145,11 +145,11 @@ const RecherchesTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoadi
       const study: GeneratedStudy = {
         id: Date.now().toString(),
         type: 'RECHERCHES',
-        title: query,
+        title: articleConfirmed?.previewTitle || data?.title || query,
         date: new Date().toLocaleDateString(settings.language === 'fr' ? 'fr-FR' : settings.language === 'es' ? 'es-ES' : 'en-US'),
-        content: data.text, // Use data.text which contains the structured NOM, LIEN, EXPLICATION
-        rawSources: [], // The raw sources are now embedded in data.text, so this can be empty or parsed from data.text if needed
-        aiExplanation: data.text, // aiExplanation can also point to the full structured text
+        content: data.text, // Use data.text which contains the structured markdown
+        rawSources: [],
+        aiExplanation: data.text,
         timestamp: Date.now(),
         category: 'recherches',
         url: [query] // Store the search query as URL
@@ -202,7 +202,15 @@ const RecherchesTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoadi
         ) : (
           <div className="animate-in fade-in zoom-in duration-500 space-y-8">
             <div className="p-8 bg-white/5 border border-white/10 rounded-[2rem] flex flex-col md:flex-row gap-8 items-center">
-              {articleConfirmed.previewImage && <img src={articleConfirmed.previewImage} alt="Article" className="w-32 h-32 rounded-2xl object-cover shadow-xl" />}
+              {articleConfirmed.previewImage && (
+                <img
+                  src={articleConfirmed.previewImage}
+                  alt={articleConfirmed.previewTitle || 'Article'}
+                  referrerPolicy="no-referrer"
+                  onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                  className="w-32 h-32 rounded-2xl object-cover shadow-xl"
+                />
+              )}
               <div className="flex-1 text-center md:text-left">
                 <span className="text-[10px] font-black uppercase text-[var(--btn-color)] tracking-widest">{getLocalizedText(settings, 'articleFound')}</span>
                 <h3 className="text-2xl font-black mt-1 uppercase tracking-tight">{articleConfirmed.previewTitle}</h3>

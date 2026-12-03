@@ -39,6 +39,37 @@ const getLocalizedText = (settings: AppSettings, key: string) => {
   return texts[key]?.[settings.language] || texts[key]?.['fr'];
 };
 
+interface SafeStudyImageProps {
+  src?: string;
+  alt?: string;
+  className?: string;
+}
+
+const SafeStudyImage: React.FC<SafeStudyImageProps> = ({ src, alt }) => {
+  const [failed, setFailed] = useState(false);
+  if (!src || failed) {
+    return (
+      <div className="my-6 p-4 rounded-2xl border border-white/10 bg-white/5 text-center text-xs opacity-70">
+        {alt || 'Illustration associée'}
+      </div>
+    );
+  }
+  return (
+    <figure className="my-6">
+      <img
+        src={src}
+        alt={alt || 'Illustration'}
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className="rounded-2xl shadow-lg max-h-[60vh] object-contain mx-auto"
+      />
+      {alt && (
+        <figcaption className="text-center text-xs opacity-60 mt-2 italic">{alt}</figcaption>
+      )}
+    </figure>
+  );
+};
+
 const History: React.FC<Props> = ({ history, setHistory, settings }) => {
   const [selectedStudy, setSelectedStudy] = useState<GeneratedStudy | null>(null);
   const [readingMode, setReadingMode] = useState(false);
@@ -187,10 +218,15 @@ const History: React.FC<Props> = ({ history, setHistory, settings }) => {
       }),
     ];
 
-    if (study.type === 'RECHERCHES') {
-      // Parse and format for RECHERCHES type
+    const isLegacyRecherches =
+      study.type === 'RECHERCHES' &&
+      study.content.includes('NOM :') &&
+      !study.content.includes('## ');
+
+    if (isLegacyRecherches) {
+      // Parse and format for legacy RECHERCHES type
       study.content.split('NOM :').forEach((block, i) => {
-        if (!block.trim() && i === 0) return; // Skip initial empty block if it exists
+        if (!block.trim() && i === 0) return;
         if (!block.trim()) return;
 
         const lines = block.split('\n');
@@ -211,7 +247,7 @@ const History: React.FC<Props> = ({ history, setHistory, settings }) => {
           docChildren.push(new Paragraph({
             children: [
               new TextRun({ text: 'LIEN : ', bold: true, color: defaultTextColor }),
-              new TextRun({ text: link, italics: true, color: defaultTextColor, hyperlink: { link: link } })
+              new TextRun({ text: link, italics: true, color: defaultTextColor })
             ],
             spacing: { after: 60 },
           }));
@@ -230,28 +266,48 @@ const History: React.FC<Props> = ({ history, setHistory, settings }) => {
         }
       });
     } else {
-      // Existing formatting for other study types
+      // Structured Markdown formatting for all study types
       study.content.split('\n').forEach(line => {
         const trimmed = line.trim();
         if (!trimmed) {
-          docChildren.push(new Paragraph({ text: '', spacing: { after: 60 } })); // Add empty line for spacing
+          docChildren.push(new Paragraph({ text: '', spacing: { after: 60 } }));
           return;
         }
+        if (/^\|[\s:-]+\|$/.test(trimmed)) {
+          return; // Skip markdown table separator rows
+        }
 
-        if (trimmed.startsWith('## Sources Brutes Trouvées :') || trimmed.startsWith('## Explication de l\'IA :') || trimmed.startsWith('## Liens des Sources :')) {
+        if (trimmed.startsWith('## ')) {
           docChildren.push(new Paragraph({
-            children: [new TextRun({ text: trimmed.replace(/^##\s*/, ''), bold: true, color: btnColor, size: 36 })],
-            spacing: { before: 360, after: 120 },
+            children: [new TextRun({ text: trimmed.replace(/^##\s*/, ''), bold: true, color: btnColor, size: 34 })],
+            spacing: { before: 320, after: 120 },
             heading: HeadingLevel.HEADING_2,
+          }));
+        } else if (trimmed.startsWith('### ')) {
+          docChildren.push(new Paragraph({
+            children: [new TextRun({ text: trimmed.replace(/^###\s*/, ''), bold: true, color: btnColor, size: 28 })],
+            spacing: { before: 220, after: 100 },
+            heading: HeadingLevel.HEADING_3,
           }));
         } else if (trimmed.startsWith('# ')) {
           docChildren.push(new Paragraph({
-            children: [new TextRun({ text: trimmed.replace(/^#\s*/, ''), bold: true, color: btnColor, size: 32 })],
+            children: [new TextRun({ text: trimmed.replace(/^#\s*/, ''), bold: true, color: btnColor, size: 36 })],
             spacing: { before: 240, after: 120 },
-            heading: HeadingLevel.HEADING_3,
+            heading: HeadingLevel.HEADING_1,
+          }));
+        } else if (trimmed.startsWith('> ')) {
+          docChildren.push(new Paragraph({
+            children: formatTextRunForDocx(trimmed.replace(/^>\s*/, ''), defaultTextColor),
+            indent: { left: 360 },
+            spacing: { before: 80, after: 80 },
+          }));
+        } else if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+          const cells = trimmed.slice(1, -1).split('|').map(c => c.trim()).join('  |  ');
+          docChildren.push(new Paragraph({
+            children: formatTextRunForDocx(cells, defaultTextColor),
+            spacing: { after: 60 },
           }));
         } else if (trimmed.match(/^(JOYAUX DE LA PAROLE DE DIEU|PERLES SPIRITUELLES|APPLIQUE-TOI AU MINISTÈRE|VIE CHRÉTIENNE|ÉTUDE BIBLIQUE DE L'ASSEMBLÉE|QUESTIONS DE RÉVISION|PORTE-EN-PORTE|NOUVELLE VISITE|COURS BIBLIQUE|SUJET|ENTRÉE EN MATIÈRE|MANIÈRE DE FAIRE|CONCLUSION|POINTS À DÉVELOPPER|POINTS PRINCIPAUX|QUESTION POUR REVENIR):/i)) {
-          // Specific labels for different parts
           const labelMatch = trimmed.match(/^(JOYAUX DE LA PAROLE DE DIEU|PERLES SPIRITUELLES|APPLIQUE-TOI AU MINISTÈRE|VIE CHRÉTIENNE|ÉTUDE BIBLIQUE DE L'ASSEMBLÉE|QUESTIONS DE RÉVISION|PORTE-EN-PORTE|NOUVELLE VISITE|COURS BIBLIQUE|SUJET|ENTRÉE EN MATIÈRE|MANIÈRE DE FAIRE|CONCLUSION|POINTS À DÉVELOPPER|POINTS PRINCIPAUX|QUESTION POUR REVENIR):/i);
           if (labelMatch) {
             const label = labelMatch[0];
@@ -264,8 +320,7 @@ const History: React.FC<Props> = ({ history, setHistory, settings }) => {
               spacing: { before: 180, after: 90 },
             }));
           }
-        }
-        else if (trimmed.startsWith('PARAGRAPHE')) {
+        } else if (trimmed.startsWith('PARAGRAPHE')) {
           docChildren.push(new Paragraph({
             children: [new TextRun({ text: trimmed, bold: true, color: btnColor, size: 28 })],
             spacing: { before: 180, after: 90 },
@@ -277,7 +332,6 @@ const History: React.FC<Props> = ({ history, setHistory, settings }) => {
               new TextRun({ text: `${label}: `, bold: true, color: btnColor }),
               ...formatTextRunForDocx(rest.join(':').trim(), defaultTextColor)
             ],
-            border: { left: { color: btnColor, size: 24, style: 'single' } },
             indent: { left: 360 },
             spacing: { before: 120, after: 120 },
           }));
@@ -344,6 +398,10 @@ const History: React.FC<Props> = ({ history, setHistory, settings }) => {
             ol { margin-left: 25px; margin-bottom: 15px; list-style-type: decimal; font-weight: bold; color: ${btnColor}; }
             li { margin-bottom: 6px; font-weight: normal; color: #000; font-size: 15px; }
             li p { margin-bottom: 4px; }
+            blockquote { border: 1px solid #d4d4d8; background: #f4f4f5; border-radius: 10px; padding: 14px 18px; margin: 18px 0; }
+            table { width: 100%; border-collapse: collapse; margin: 18px 0; font-size: 13px; }
+            th { background: #f4f4f5; color: ${btnColor}; text-align: left; padding: 10px; border: 1px solid #d4d4d8; font-weight: 700; }
+            td { padding: 10px; border: 1px solid #e4e4e7; vertical-align: top; }
             img { max-width: 100%; border-radius: 12px; margin: 25px auto; display: block; max-height: 400px; object-fit: contain; }
           </style>
         </head>
@@ -417,10 +475,12 @@ const History: React.FC<Props> = ({ history, setHistory, settings }) => {
             <h1 className="text-4xl md:text-5xl font-black uppercase tracking-tighter">{selectedStudy.title}</h1>
             <p className="opacity-30 text-xs">{new Date(selectedStudy.timestamp).toLocaleDateString(settings.language === 'fr' ? 'fr-FR' : settings.language === 'es' ? 'es-ES' : 'en-US')}</p>
           </header>
-          {selectedStudy.type === 'RECHERCHES' ? (
+          {selectedStudy.type === 'RECHERCHES' &&
+          selectedStudy.content.includes('NOM :') &&
+          !selectedStudy.content.includes('## ') ? (
             <div className="space-y-8">
               {selectedStudy.content.split('NOM :').map((block, i) => {
-                if (!block.trim() && i === 0) return null; // Skip initial empty block if it exists
+                if (!block.trim() && i === 0) return null;
                 if (!block.trim()) return null;
 
                 const lines = block.split('\n');
@@ -431,11 +491,11 @@ const History: React.FC<Props> = ({ history, setHistory, settings }) => {
                 const explanation = explanationLines.map(l => l.replace('EXPLICATION :', '').trim()).join('\n');
 
                 return (
-                  <div key={i} className="border-l-2 border-[var(--btn-color)] pl-4 py-2">
+                  <div key={i} className="border border-white/10 rounded-2xl p-5">
                     <h4 className="font-black text-xl text-[var(--btn-color)] uppercase">{name}</h4>
                     {link && (
-                      <p className="text-xs opacity-50 font-mono my-2 break-all">
-                        <a href={link} target="_blank" rel="noopener noreferrer" className="text-blue-400 hover:underline">
+                      <p className="text-xs opacity-60 font-mono my-2 break-all">
+                        <a href={link} target="_blank" rel="noopener noreferrer" className="text-[var(--btn-color)] hover:underline">
                           {link}
                         </a>
                       </p>
@@ -453,9 +513,9 @@ const History: React.FC<Props> = ({ history, setHistory, settings }) => {
                   // eslint-disable-next-line @typescript-eslint/no-unused-vars
                   h1: ({node, ...props}) => <h1 className="text-3xl font-bold mt-8 mb-4 text-[var(--btn-color)]" {...props} />,
                   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-                  h2: ({node, ...props}) => <h2 className="text-2xl font-bold mt-6 mb-3 text-[var(--btn-color)]" {...props} />,
+                  h2: ({node, ...props}) => <h2 className="text-2xl font-bold mt-8 mb-3 text-[var(--btn-color)] border-b border-white/10 pb-2" {...props} />,
                   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-                  h3: ({node, ...props}) => <h3 className="text-xl font-bold mt-5 mb-2 text-[var(--btn-color)]" {...props} />,
+                  h3: ({node, ...props}) => <h3 className="text-xl font-bold mt-6 mb-2 text-[var(--btn-color)]" {...props} />,
                   // eslint-disable-next-line @typescript-eslint/no-unused-vars
                   strong: ({node, ...props}) => <strong className="font-black text-[var(--btn-color)]" {...props} />,
                   // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -469,7 +529,38 @@ const History: React.FC<Props> = ({ history, setHistory, settings }) => {
                   // eslint-disable-next-line @typescript-eslint/no-unused-vars
                   p: ({node, ...props}) => <p className="mb-4 text-[var(--text-color)]" {...props} />,
                   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-                  img: ({node, ...props}) => <img className="rounded-2xl shadow-lg my-6 max-h-[60vh] object-contain mx-auto" {...props} />
+                  blockquote: ({node, ...props}) => (
+                    <blockquote className="my-6 p-5 rounded-2xl border border-white/15 bg-white/5 text-base leading-relaxed" {...props} />
+                  ),
+                  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+                  table: ({node, ...props}) => (
+                    <div className="my-6 overflow-x-auto rounded-2xl border border-white/10 bg-black/20">
+                      <table className="w-full text-left border-collapse text-sm" {...props} />
+                    </div>
+                  ),
+                  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+                  thead: ({node, ...props}) => <thead className="bg-white/5" {...props} />,
+                  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+                  th: ({node, ...props}) => (
+                    <th className="px-4 py-3 text-xs font-bold uppercase tracking-wider text-[var(--btn-color)] border-b border-white/10" {...props} />
+                  ),
+                  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+                  td: ({node, ...props}) => (
+                    <td className="px-4 py-3 text-sm border-b border-white/5 align-top tabular-nums" {...props} />
+                  ),
+                  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+                  a: ({node, ...props}) => (
+                    <a
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[var(--btn-color)] underline hover:opacity-80 break-words"
+                      {...props}
+                    />
+                  ),
+                  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+                  hr: ({node, ...props}) => <hr className="my-8 border-white/10" {...props} />,
+                  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+                  img: ({node, ...props}) => <SafeStudyImage {...props} />
                 }}
               >
                 {selectedStudy.content}

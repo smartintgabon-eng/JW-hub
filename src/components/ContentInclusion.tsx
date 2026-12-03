@@ -7,6 +7,7 @@ export interface ContentOptions {
   includeVideos: boolean;
   includeVerses: boolean;
   articleLinks: string[];
+  deepScraping?: boolean;
 }
 
 interface Props {

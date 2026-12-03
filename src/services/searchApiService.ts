@@ -2,26 +2,66 @@
 import { AppSettings, GeneratedStudy } from '../types';
 import { ContentOptions } from '../components/ContentInclusion';
 
+const extractApiErrorMessage = async (response: Response): Promise<string> => {
+  let rawText = '';
+  try {
+    rawText = (await response.text()).trim();
+  } catch {
+    rawText = '';
+  }
+
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText);
+      if (typeof parsed?.message === 'string' && parsed.message.trim()) {
+        return parsed.message.trim();
+      }
+    } catch {
+      return rawText;
+    }
+  }
+
+  if (response.status === 429) {
+    return "⚠️ Quota Gemini temporairement atteint (429). Veuillez patienter 30 à 60 secondes avant de réessayer.";
+  }
+  if (response.status === 503) {
+    return "⚠️ Surcharge temporaire des serveurs Gemini (503). Veuillez réessayer dans quelques secondes.";
+  }
+  return `Erreur serveur (${response.status}).`;
+};
+
+const isFatalErrorText = (text: string): boolean => {
+  const trimmed = text.trim();
+  return (
+    trimmed.startsWith('⚠️ Quota') ||
+    trimmed.startsWith('⚠️ Surcharge') ||
+    trimmed.startsWith('⚠️ Erreur') ||
+    trimmed.startsWith('QUOTA ERROR:') ||
+    trimmed.startsWith('QUOTA_EXCEEDED:')
+  );
+};
+
 export const callSearchContentApi = async (
   questionOrSubject: string,
   settings: AppSettings,
-  confirmMode: boolean, 
+  confirmMode: boolean,
   contentOptions?: ContentOptions,
   onStream?: (text: string) => void,
   part?: string
-): Promise<{ 
-    text: string; 
-    title: string; 
-    theme?: string; 
-    rawSources?: GeneratedStudy['rawSources']; 
-    aiExplanation?: string;
-    previewTitle?: string;
-    previewSummary?: string;
-    previewImage?: string;
-    previewInfos?: string;
-    url?: string;
+): Promise<{
+  text: string;
+  title: string;
+  theme?: string;
+  rawSources?: GeneratedStudy['rawSources'];
+  aiExplanation?: string;
+  previewTitle?: string;
+  previewSummary?: string;
+  previewImage?: string;
+  previewInfos?: string;
+  mainTheme?: string;
+  keyVerse?: string;
+  url?: string;
 }> => {
-
   const controller = new AbortController();
 
   const response = await fetch('/api/search-content', {
@@ -33,87 +73,74 @@ export const callSearchContentApi = async (
     body: JSON.stringify({
       questionOrSubject,
       settings,
-      confirmMode, 
+      confirmMode,
       contentOptions,
       part,
-      articleReferences: contentOptions?.articleLinks
+      articleReferences: contentOptions?.articleLinks,
     }),
   });
 
   if (!response.ok) {
-    if (response.status === 429) {
-      throw new Error("QUOTA_EXCEEDED: Quota d'IA épuisé. Veuillez patienter quelques minutes.");
-    }
-    let errorData;
-    try {
-      errorData = await response.json();
-    } catch {
-      throw new Error(`Server Error: ${response.status}`);
-    }
-    throw new Error(errorData.message || `API Error: ${response.status}`);
+    throw new Error(await extractApiErrorMessage(response));
   }
 
-  // Handle Streaming Response
+  if (confirmMode) {
+    const data = await response.json();
+    if (data?.error || (!data?.previewTitle && data?.message)) {
+      throw new Error(data?.message || "Impossible de confirmer l'article.");
+    }
+    return data;
+  }
+
   const reader = response.body?.getReader();
   const decoder = new TextDecoder();
-  let fullText = "";
+  let fullText = '';
 
   if (reader) {
     let done = false;
     while (!done) {
       const { done: streamDone, value } = await reader.read();
       done = streamDone;
-      
+
       if (value) {
         const chunk = decoder.decode(value, { stream: true });
         fullText += chunk;
-        
-        if (onStream) {
+
+        if (onStream && !isFatalErrorText(fullText)) {
           onStream(fullText);
         }
       }
     }
   } else {
-    // Fallback for non-streaming response
     const data = await response.json();
-    fullText = data.text || "";
-    if (onStream) onStream(fullText);
-    
-    if (confirmMode) {
-      return data;
+    fullText = data?.text || '';
+    if (isFatalErrorText(fullText)) {
+      throw new Error(fullText.trim());
     }
-    
-    return { 
-      text: fullText, 
-      title: data.title || questionOrSubject,
-      theme: data.theme,
-      rawSources: data.rawSources,
-      aiExplanation: data.aiExplanation || fullText
+    if (onStream) onStream(fullText);
+
+    return {
+      text: fullText,
+      title: data?.title || questionOrSubject,
+      theme: data?.theme,
+      rawSources: data?.rawSources,
+      aiExplanation: data?.aiExplanation || fullText,
     };
   }
 
-  if (confirmMode) {
-    // Streaming doesn't support confirmMode object return easily without parsing JSON at the end
-    // But confirmMode usually returns a JSON object, not a stream of text.
-    // In api/search-content.js, confirmMode returns res.status(200).json(...) which is NOT streaming.
-    // So we need to handle that case.
-    // If content-type is json, parse as json.
-    try {
-        const data = JSON.parse(fullText);
-        return data;
-    } catch (e) {
-        // If not valid JSON, maybe it was just text?
-        // But confirmMode expects specific fields.
-        // Let's assume if it was streaming, it wasn't confirmMode or confirmMode failed.
-        // Actually, looking at api/search-content.js, confirmMode returns a JSON response, not a stream.
-        // But my refactor of api/search-content.js REMOVED the specific confirmMode JSON return and replaced it with streaming logic for everything?
-        // Let's check api/search-content.js again.
-    }
+  if (!fullText.trim() || isFatalErrorText(fullText)) {
+    throw new Error(fullText.trim() || "Aucune réponse reçue du serveur.");
   }
 
-  return { 
-    text: fullText, 
-    title: questionOrSubject,
-    aiExplanation: fullText
+  let extractedTitle = questionOrSubject;
+  const titleMatch = fullText.match(/^#\s+(.+)$/m);
+  if (titleMatch?.[1]) {
+    extractedTitle = titleMatch[1].trim();
+  }
+
+  return {
+    text: fullText,
+    title: extractedTitle,
+    aiExplanation: fullText,
   };
 };

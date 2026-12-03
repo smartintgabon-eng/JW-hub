@@ -384,6 +384,8 @@ const PredicationTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoad
                 </div>
               </div>
 
+              <ContentInclusion options={contentOptions} onChange={setContentOptions} />
+
               <button onClick={() => handleGenerateContent(
                   `Nouvelle Visite (Cours): ${nvStudyLink || nvStudyChapterParagraph}`,
                   `Cours Biblique: ${nvStudyLink || '(Non fournie)'}, Arrêté à: ${nvStudyChapterParagraph}`,
@@ -429,6 +431,8 @@ const PredicationTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoad
                   <LinkIcon size={22} className="absolute left-5 top-1/2 -translate-y-1/2 opacity-30" />
                 </div>
               </div>
+
+              <ContentInclusion options={contentOptions} onChange={setContentOptions} />
 
               <button onClick={() => handleGenerateContent(
                   `Nouvelle Visite (Question): ${nvQuestionLeft}`,
@@ -522,6 +526,8 @@ const PredicationTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoad
                   <LinkIcon size={22} className="absolute left-5 top-1/2 -translate-y-1/2 opacity-30" />
                 </div>
               </div>
+
+              <ContentInclusion options={contentOptions} onChange={setContentOptions} />
 
               <button onClick={() => handleGenerateContent(
                   `Cours Biblique: ${cbType === 'new' ? 'Nouveau Chapitre' : `Suite: ${cbChapterParagraph}`}`,
