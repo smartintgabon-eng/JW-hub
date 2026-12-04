@@ -124,7 +124,8 @@ export const callSearchContentApi = async (
   confirmMode: boolean,
   contentOptions?: ContentOptions,
   onStream?: (text: string) => void,
-  part?: string
+  part?: string,
+  confirmedUrl?: string
 ): Promise<{
   text: string;
   title: string;
@@ -148,6 +149,7 @@ export const callSearchContentApi = async (
     contentOptions,
     part,
     articleReferences: contentOptions?.articleLinks,
+    confirmedUrl,
   };
 
   const response = await fetchApiWithRecovery('/api/search-content', payload, controller.signal);

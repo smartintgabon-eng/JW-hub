@@ -89,7 +89,8 @@ export const performSearch = async (
   contentOptions?: ContentOptions,
   confirmMode: boolean = false,
   onStream?: (text: string) => void,
-  part?: string
+  part?: string,
+  confirmedUrl?: string
 ) => {
-  return await callSearchContentApi(query, settings, confirmMode, contentOptions, onStream, part);
+  return await callSearchContentApi(query, settings, confirmMode, contentOptions, onStream, part, confirmedUrl);
 };

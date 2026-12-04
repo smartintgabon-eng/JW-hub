@@ -36,11 +36,11 @@ export function buildContentInclusionBlock({
     const extractedImages = scrapedBundle?.images || [];
     const imgCtx =
       extractedImages.length > 0
-        ? `\n  Images réelles extraites des pages :\n  ${extractedImages
-            .slice(0, 6)
+        ? `\n  Images réelles extraites des sources (${extractedImages.length}) :\n  ${extractedImages
+            .slice(0, 8)
             .map((img, idx) => `${idx + 1}. URL: ${img.url} | Légende: ${img.caption || 'Illustration'}`)
             .join('\n  ')}`
-        : '';
+        : `\n  Aucune image n'a été extraite localement : utilise l'outil Google Search (site:jw.org / site:wol.jw.org) pour repérer des pages/articles officiels illustrés pertinents et cite leurs liens officiels sans jamais inventer d'URL d'image.`;
     const refImgs =
       Array.isArray(imageReferences) && imageReferences.length > 0
         ? ` Demandes spécifiques d'images : ${imageReferences.join(' ; ')}.`
@@ -48,8 +48,8 @@ export function buildContentInclusionBlock({
 
     lines.push(
       `- **Images & Analyse Détaillée (OBLIGATOIRE)** :${refImgs}
-  1. Affiche chaque image réelle extraite en Markdown exact : \`![Légende descriptive](URL)\` (n'invente JAMAIS d'URL d'image si aucune URL n'est disponible ; dans ce cas décris l'illustration officielle trouvée via la recherche).
-  2. Pour CHAQUE image affichée ou mentionnée, rédige une **Analyse Visuelle & Spirituelle Détaillée** : description précise de la scène/des détails visuels, lien direct avec le paragraphe ou le thème, et comment la commenter efficacement à l'oral.${imgCtx}`
+  1. Affiche les images réelles extraites en Markdown exact : \`![Légende descriptive](URL)\` (n'invente JAMAIS d'URL d'image fictive).
+  2. Pour CHAQUE image affichée ou trouvée, rédige une **Analyse Visuelle & Spirituelle Détaillée** : description précise de la scène, lien direct avec la question ou le thème, et comment l'utiliser efficacement.${imgCtx}`
     );
   } else if (scrapedBundle?.images?.length > 0) {
     const firstImg = scrapedBundle.images[0];
@@ -62,22 +62,22 @@ export function buildContentInclusionBlock({
     const extractedVideos = scrapedBundle?.videos || [];
     const vidCtx =
       extractedVideos.length > 0
-        ? `\n  Vidéos JW.org réelles trouvées :\n  ${extractedVideos
-            .slice(0, 5)
+        ? `\n  Vidéos JW.org réelles trouvées (${extractedVideos.length}) :\n  ${extractedVideos
+            .slice(0, 8)
             .map(
               (v, i) =>
                 `${i + 1}. **${v.title}**${v.duration ? ` (${v.duration})` : ''} — Lien : ${v.url}${
-                  v.files?.[0]?.url ? ` | Téléchargement : ${v.files[0].url}` : ''
+                  v.files?.[0]?.url ? ` | Téléchargement MP4 : ${v.files[0].url}` : ''
                 }`
             )
             .join('\n  ')}`
-        : '';
+        : `\n  Aucune vidéo locale directe n'a correspondu : utilise Google Search (site:jw.org) pour trouver de vraies vidéos officielles JW.org en lien avec le sujet (titre exact + lien réel).`;
     const refVids =
       Array.isArray(videoReferences) && videoReferences.length > 0
         ? ` Demandes spécifiques de vidéos : ${videoReferences.join(' ; ')}.`
         : '';
     lines.push(
-      `- **Vidéos JW.org (OBLIGATOIRE)** :${refVids} Propose et intègre les vidéos officielles pertinentes avec leur titre, lien cliquable et le moment idéal pour les présenter.${vidCtx}`
+      `- **Vidéos JW.org (OBLIGATOIRE)** :${refVids} Propose et intègre les vidéos officielles pertinentes avec leur titre exact, lien cliquable (\`[Titre](url)\`), durée et utilité pratique.${vidCtx}`
     );
   }
 
@@ -97,35 +97,41 @@ export function buildUltraStructuredTemplate({
   modeSpecificRules = '',
   diagnostic = 'Diagnostic : [Recherche]',
   includeTopTitleAndDate = true,
+  searchSynthesisMode = false,
 }) {
   const siteCfg = getSiteConfig(lang);
   const urlList = scrapedBundle?.urls?.length > 0 ? scrapedBundle.urls.join('\n- ') : `${siteCfg.wolHome}\n- ${siteCfg.jwSearchBase}`;
 
   const sourceContext = scrapedBundle?.combinedText
-    ? `CONTENU RÉEL SCRAPPÉ (SOURCE PRIORITAIRE) :\n"""\n${scrapedBundle.combinedText}\n"""`
+    ? `CONTENU RÉEL SCRAPPÉ (SOURCES MULTIPLES PRIORITAIRES) :\n"""\n${scrapedBundle.combinedText}\n"""`
     : scrapedBundle?.groundedSummary
       ? `CONTEXTE DE RECHERCHE GROUNDED (WOL / JW.ORG) :\n"""\n${scrapedBundle.groundedSummary}\n"""`
       : '';
 
-  return `${roleInstruction}
-
-PARAMÈTRES UTILISATEUR :
-- Type : ${modeTitle}
-- Langue de rédaction : ${lang}
-- Préférences de réponse de l'utilisateur (À APPLIQUER STRICTEMENT) : ${userPreferences || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.'}
-- Saisie / Requête : "${sourceInput}"
-- Sites officiels de référence obligatoires : ${siteCfg.wolHome} et ${siteCfg.jwSearchBase}
-- URLs ciblées :
-- ${urlList}
-
-${sourceContext}
-
-DEMANDES D'ACCOMPAGNEMENTS & MÉDIAS :
-${contentInclusionBlock || '- Inclure les versets bibliques clés.'}
-
-${modeSpecificRules}
-
-FORMAT ULTRA-STRUCTURÉ OBLIGATOIRE (MARKDOWN GFM STRICT, ZÉRO BALISE HTML) :
+  const structureBlock = searchSynthesisMode
+    ? `FORMAT OBLIGATOIRE POUR LA RECHERCHE MULTI-SOURCES (MARKDOWN GFM STRICT, ZÉRO BALISE HTML) :
+1. **En-tête** : Commence par un UNIQUE titre H1 \`# ${themeTitle}\` suivi sur la ligne suivante de \`*${today}*\`.
+2. **## Réponse Directe à la Question** (OBLIGATOIRE TOUT EN HAUT) : Réponds immédiatement, clairement et directement à la question exacte posée ("${sourceInput}") en 1 à 2 paragraphes précis appuyés sur les versets bibliques clés, sans détour.
+3. **## Sommaire** : Liste concise des grandes parties et sources étudiées.
+4. **Encadré Récapitulatif (Citation Markdown \`>\`)** :
+   > **Fiche Express**
+   > - **Réponse Clé :** ...
+   > - **Verset Clé :** ...
+   > - **Sources Croisées :** ...
+5. **## Tableau Synthétique Multi-Sources** : Un tableau Markdown comparant l'ensemble des sources consultées (\`| Source / Article | Verset Clé | Apport Direct à la Question |\`).
+6. **## Analyse Détaillée par Source & Modèle à 3 Piliers** :
+   Traite CHAQUE article/axe pertinent issu des multiples sources scrappées en respectant scrupuleusement cette hiérarchie avec le marqueur \`o\` :
+   o **Réponses (Informations Clés) :**
+     - *[Réponse doctrinale exacte tirée des sources, INTÉGRALEMENT EN ITALIQUE avec les **mots-clés importants en gras**.]*
+   o **Commentaires :**
+     - [Explication claire reliant la source à la question posée.]
+   o **Applications :**
+     - [Application concrète et personnelle au quotidien.]
+7. **## Images & Analyse Visuelle Détaillée** (si Images demandées ou disponibles) : Affiche chaque image réelle (\`![Légende](url)\`) suivie de son analyse visuelle et spirituelle.
+8. **## Vidéos & Accompagnements Officiels** : Regroupe les vidéos JW.org (avec titre, lien cliquable et durée), articles complémentaires et versets clés.
+9. **## Synthèse Finale & Conclusion Pratique** : Rédige une synthèse finale structurée et complète qui croise l'ensemble des articles étudiés pour offrir une réponse définitive, mémorable et actionnable à la question posée, suivie d'un encadré \`>\` récapitulatif.
+10. **Sources** : Liste toutes les URLs réelles consultées.`
+    : `FORMAT ULTRA-STRUCTURÉ OBLIGATOIRE (MARKDOWN GFM STRICT, ZÉRO BALISE HTML) :
 ${
   includeTopTitleAndDate
     ? `1. **En-tête** : Commence par un UNIQUE titre H1 \`# ${themeTitle}\` suivi sur la ligne suivante de \`*${today}*\`.`
@@ -149,11 +155,31 @@ ${
 6. **Images & Analyse Visuelle Détaillée** (si des images sont extraites ou demandées) : Affiche chaque image (\`![Légende](url)\`) suivie de son analyse visuelle et spirituelle détaillée.
 7. **Accompagnements & Ressources** : Section dédiée regroupant les articles complémentaires, liens vidéos JW.org et versets clés demandés.
 8. **Fiche Pratique & Conclusion** (encadré final \`>\` avec points d'action concrets + Révision finale / "Que répondrais-tu ?" si présent dans l'article).
-9. **Sources** : Liste les URLs réelles utilisées.
+9. **Sources** : Liste les URLs réelles utilisées.`;
+
+  return `${roleInstruction}
+
+PARAMÈTRES UTILISATEUR :
+- Type : ${modeTitle}
+- Langue de rédaction : ${lang}
+- Préférences de réponse de l'utilisateur (À APPLIQUER STRICTEMENT) : ${userPreferences || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.'}
+- Saisie / Requête : "${sourceInput}"
+- Sites officiels de référence obligatoires : ${siteCfg.wolHome} et ${siteCfg.jwSearchBase}
+- URLs ciblées :
+- ${urlList}
+
+${sourceContext}
+
+DEMANDES D'ACCOMPAGNEMENTS & MÉDIAS :
+${contentInclusionBlock || '- Inclure les versets bibliques clés.'}
+
+${modeSpecificRules}
+
+${structureBlock}
 
 RÈGLES DE QUALITÉ :
 - Zéro métadiscours ou phrase d'introduction du type "Voici votre réponse" ou "En tant qu'IA".
-- Zéro hallucination : appuie-toi strictement sur le contenu scrappé, les URLs fournies (via urlContext/Google Search si nécessaire) et les enseignements officiels de jw.org / wol.jw.org.
+- Zéro hallucination : appuie-toi strictement sur le contenu scrappé, les URLs fournies et les enseignements officiels de jw.org / wol.jw.org.
 - À la toute fin, termine par la ligne exacte :
 ${diagnostic}`;
 }

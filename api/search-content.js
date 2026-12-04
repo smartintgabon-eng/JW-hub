@@ -152,7 +152,15 @@ export default async function handler(req, res) {
   let isConfirmMode = false;
   try {
     const body = req.body || {};
-    const { questionOrSubject, settings, confirmMode, contentOptions, part, articleReferences } = body;
+    const {
+      questionOrSubject,
+      settings,
+      confirmMode,
+      contentOptions,
+      part,
+      articleReferences,
+      confirmedUrl,
+    } = body;
     if (confirmMode) isConfirmMode = true;
 
     if (!questionOrSubject && !confirmMode) {
@@ -174,7 +182,10 @@ export default async function handler(req, res) {
     });
 
     const deepScraping = Boolean(contentOptions?.deepScraping || body.deepScraping);
-    const directUrls = normalizeDirectUrls(questionOrSubject, articleReferences);
+    const directUrls = normalizeDirectUrls(questionOrSubject, [
+      ...(Array.isArray(articleReferences) ? articleReferences : []),
+      ...(confirmedUrl ? [confirmedUrl] : []),
+    ]);
 
     // --- CONFIRM MODE (MAX 1 GEMINI CALL + SHARED CACHE FOR GENERATION) ---
     if (confirmMode) {
@@ -420,7 +431,11 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       return res.json(parsed.previewJson);
     }
 
-    // --- PHASE 1 & 2: SEARCH & SCRAPING (REUSE STEP 1 CACHE WHEN NOT DEEP SCRAPING) ---
+    // --- PHASE 1 & 2: MULTI-SOURCE SEARCH & SCRAPING (UP TO 6 COMPLEMENTARY ARTICLES + MEDIA) ---
+    const isDirectUrlOnly =
+      directUrls.length > 0 &&
+      !String(questionOrSubject).replace(/https?:\/\/\S+/g, '').trim();
+
     const bundle = await searchAndScrapeJW({
       ai,
       query: questionOrSubject,
@@ -428,9 +443,10 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       lang: userLanguage,
       contentOptions,
       deepScraping,
-      skipSubLinks: !deepScraping,
-      maxScrapePages: deepScraping ? 2 : 1,
+      skipSubLinks: !deepScraping && !isDirectUrlOnly,
+      maxScrapePages: isDirectUrlOnly ? 2 : 6,
       skipAiGrounding: true,
+      multiSourceSearch: !isDirectUrlOnly,
     });
 
     if (bundle.fatalError) {
@@ -439,32 +455,48 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       return res.status(status).send(formatGeminiUserError(bundle.fatalError));
     }
 
+    const cleanQuestionOnly = String(questionOrSubject).replace(/https?:\/\/\S+/g, '').trim();
     let themeTitle =
+      cleanQuestionOnly ||
       cleanArticleTitle(bundle.scrapedPages?.[0]?.title) ||
       bundle.publicationInfo?.matchedTitle ||
       bundle.publicationLabel ||
-      questionOrSubject ||
       'Recherche biblique';
     if (themeTitle.startsWith('http')) {
       themeTitle = "Analyse approfondie d'article";
     }
 
-    // --- PHASE 3: SINGLE-PASS ULTRA-STRUCTURED STREAMING GENERATION ---
+    // --- PHASE 3: MULTI-SOURCE DIRECT ANSWER + FINAL SYNTHESIS GENERATION ---
     const contentInclusionBlock = buildContentInclusionBlock({
       contentOptions,
       scrapedBundle: bundle,
       articleReferences,
     });
 
+    const missingRequestedImages =
+      Boolean(contentOptions?.includeImages) && bundle.images.length === 0;
+    const missingRequestedVideos =
+      Boolean(contentOptions?.includeVideos) && bundle.videos.length === 0;
+
     const modeSpecificRules = `${
       part && part !== 'tout' ? `- Focus prioritaire sur la section : ${part.replace(/_/g, ' ')}.\n` : ''
-    }- **Questions détectées** : Repère TOUTES les questions présentes dans l'article (entre paragraphes ou en révision) et réponds à chacune avec le Modèle à 3 Piliers.
-- **Sujet ou question libre** : Si l'entrée est une question biblique ou un thème général, structure la réponse en sous-points clairs utilisant chacun le Modèle à 3 Piliers.`;
+    }- **IMPÉRATIF QUESTION DIRECTE** : L'utilisateur a demandé : "${questionOrSubject}". Tu DOIS répondre directement et sans ambiguïté à cette question dès la section "## Réponse Directe à la Question" tout en haut, puis y revenir dans la "## Synthèse Finale & Conclusion Pratique".
+- **EXPLOITATION MULTI-SOURCES (${bundle.scrapedPages?.length || 0} articles croisés)** : Ne te limite JAMAIS à un seul article si plusieurs sources sont fournies ci-dessus ; croise et cite explicitement les apports de TOUS les articles pertinents.
+- **Médias demandés** :${
+      missingRequestedImages || missingRequestedVideos
+        ? ` Certains médias cochés (${[
+            missingRequestedImages ? 'Images' : '',
+            missingRequestedVideos ? 'Vidéos' : '',
+          ]
+            .filter(Boolean)
+            .join(' & ')}) n'étaient pas présents dans les pages locales : utilise Google Search sur site:jw.org et site:wol.jw.org pour trouver et citer les vraies ressources officielles correspondantes.`
+        : ' Intègre fidèlement toutes les images et vidéos officielles extraites ci-dessus.'
+    }`;
 
     const prompt = buildUltraStructuredTemplate({
       roleInstruction:
         "Tu es un assistant expert d'étude biblique basé exclusivement sur les publications officielles des Témoins de Jéhovah (wol.jw.org et jw.org).",
-      modeTitle: 'Recherche & Analyse Approfondie',
+      modeTitle: 'Recherche Multi-Sources & Synthèse',
       themeTitle,
       today,
       lang: userLanguage,
@@ -475,6 +507,7 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       modeSpecificRules,
       diagnostic: bundle.diagnostic,
       includeTopTitleAndDate: true,
+      searchSynthesisMode: !isDirectUrlOnly,
     });
 
     const hasLocalOrGrounded = Boolean(
@@ -482,7 +515,9 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       (bundle.groundedSummary && bundle.groundedSummary.length > 300)
     );
     const needsTools = Boolean(
-      bundle.needsUrlContextInGeneration && !hasLocalOrGrounded && bundle.urls.length === 0
+      (bundle.needsUrlContextInGeneration && !hasLocalOrGrounded && bundle.urls.length === 0) ||
+        missingRequestedImages ||
+        missingRequestedVideos
     );
 
     const tools = needsTools ? [{ googleSearch: {} }] : undefined;

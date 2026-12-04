@@ -139,19 +139,24 @@ const RecherchesTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoadi
       const confirmedUrl = articleConfirmed?.url && !String(articleConfirmed.url).includes('/wol/h/')
         ? String(articleConfirmed.url)
         : '';
-      const combinedSearchInput = confirmedUrl && !query.includes(confirmedUrl)
-        ? `${query}\n${confirmedUrl}`
-        : query;
 
-      // Call without confirmMode to get full structured content
-      const data = await performSearch(combinedSearchInput, settings, contentOptions, false, (text) => {
-        setStreamingText(text);
-      }); 
+      // Call without confirmMode to synthesize across 5-6 complementary articles
+      const data = await performSearch(
+        query,
+        settings,
+        contentOptions,
+        false,
+        (text) => {
+          setStreamingText(text);
+        },
+        undefined,
+        confirmedUrl
+      ); 
       
       const study: GeneratedStudy = {
         id: Date.now().toString(),
         type: 'RECHERCHES',
-        title: articleConfirmed?.previewTitle || data?.title || query,
+        title: data?.title || articleConfirmed?.previewTitle || query,
         date: new Date().toLocaleDateString(settings.language === 'fr' ? 'fr-FR' : settings.language === 'es' ? 'es-ES' : 'en-US'),
         content: data.text, // Use data.text which contains the structured markdown
         rawSources: [],
