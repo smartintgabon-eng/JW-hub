@@ -53,6 +53,9 @@ export function cleanArticleTitle(rawTitle = '') {
 export function getSiteConfig(lang = 'fr') {
   if (lang === 'en') {
     return {
+      wolLang: 'en',
+      wolRegion: 'r1',
+      wolLp: 'lp-e',
       wolHome: 'https://wol.jw.org/en/wol/h/r1/lp-e',
       wolSearchBase: 'https://wol.jw.org/en/wol/s/r1/lp-e',
       jwSearchBase: 'https://www.jw.org/en/search/',
@@ -61,6 +64,9 @@ export function getSiteConfig(lang = 'fr') {
   }
   if (lang === 'es') {
     return {
+      wolLang: 'es',
+      wolRegion: 'r4',
+      wolLp: 'lp-s',
       wolHome: 'https://wol.jw.org/es/wol/h/r4/lp-s',
       wolSearchBase: 'https://wol.jw.org/es/wol/s/r4/lp-s',
       jwSearchBase: 'https://www.jw.org/es/busquedas/',
@@ -68,6 +74,9 @@ export function getSiteConfig(lang = 'fr') {
     };
   }
   return {
+    wolLang: 'fr',
+    wolRegion: 'r30',
+    wolLp: 'lp-f',
     wolHome: 'https://wol.jw.org/fr/wol/h/r30/lp-f',
     wolSearchBase: 'https://wol.jw.org/fr/wol/s/r30/lp-f',
     jwSearchBase: 'https://www.jw.org/fr/rechercher/',
@@ -162,7 +171,137 @@ function tokenizeNormalized(str = '') {
     .replace(/[^a-z0-9]+/g, ' ')
     .trim()
     .split(/\s+/)
-    .filter((t) => t.length >= 2);
+    .filter((t) => t.length >= 2 || /^\d+$/.test(t));
+}
+
+function extractMeetingDateCandidate(rawInput = '', meta = null) {
+  const norm = normalizeAscii(decodeURIComponentSafe(rawInput)).replace(/[-_]+/g, ' ');
+  const monthNamesPattern = Object.keys(MONTH_MAP).join('|');
+
+  // Pattern 1: "du 2 au 8 fevrier 2026" / "2-8 fevrier 2026" / "2 al 8 de febrero de 2026"
+  const re1 = new RegExp(
+    `(?:\\bdu\\s+)?(\\d{1,2})(?:er)?\\s*(?:au|al|to)?\\s*\\d{1,2}(?:er)?\\s+(?:de\\s+)?(${monthNamesPattern})(?:\\s+(?:de\\s+)?(20\\d{2}))?`,
+    'i'
+  );
+  // Pattern 2: cross-month "26 janvier au 1er fevrier 2026"
+  const re2 = new RegExp(
+    `(?:\\bdu\\s+)?(\\d{1,2})(?:er)?\\s+(${monthNamesPattern})\\s*(?:au|al|to)?\\s*\\d{1,2}(?:er)?\\s+(?:${monthNamesPattern})(?:\\s+(20\\d{2}))?`,
+    'i'
+  );
+  // Pattern 3: English "February 2-8, 2026"
+  const re3 = new RegExp(
+    `(${monthNamesPattern})\\s+(\\d{1,2})\\s*(?:to)?\\s*(?:(?:${monthNamesPattern})\\s+)?\\d{1,2}(?:,?\\s*(20\\d{2}))?`,
+    'i'
+  );
+
+  let day = '';
+  let monthName = '';
+  let year = '';
+
+  const m2 = norm.match(re2);
+  const m1 = !m2 ? norm.match(re1) : null;
+  const m3 = !m2 && !m1 ? norm.match(re3) : null;
+
+  if (m2) {
+    day = m2[1];
+    monthName = m2[2];
+    year = m2[3] || '';
+  } else if (m1) {
+    day = m1[1];
+    monthName = m1[2];
+    year = m1[3] || '';
+  } else if (m3) {
+    monthName = m3[1];
+    day = m3[2];
+    year = m3[3] || '';
+  }
+
+  if (!day || !monthName) return null;
+  const monthNum = MONTH_MAP[monthName.toLowerCase()];
+  if (!monthNum) return null;
+
+  const resolvedYear = year || meta?.year || (norm.match(/\b(20\d{2})\b/)?.[1] || '');
+  if (!resolvedYear) return null;
+
+  const dayInt = Number(day);
+  if (Number.isNaN(dayInt) || dayInt < 1 || dayInt > 31) return null;
+
+  return {
+    year: resolvedYear,
+    monthNum,
+    dayNum: String(dayInt).padStart(2, '0'),
+    startDay: String(dayInt),
+    monthName: monthName.toLowerCase(),
+  };
+}
+
+function decodeURIComponentSafe(str = '') {
+  try {
+    return decodeURIComponent(str);
+  } catch {
+    return String(str || '');
+  }
+}
+
+async function resolveWolMeetingDateUrl(dateInfo, lang = 'fr') {
+  if (!dateInfo?.year || !dateInfo?.monthNum || !dateInfo?.dayNum) return [];
+  const cfg = getSiteConfig(lang);
+  const dtUrl = `https://wol.jw.org/${cfg.wolLang}/wol/dt/${cfg.wolRegion}/${cfg.wolLp}/${dateInfo.year}/${dateInfo.monthNum}/${dateInfo.dayNum}`;
+  const cacheKey = `woldate:v1:${dtUrl}`;
+  const cached = await getCachedValue(cacheKey);
+  if (Array.isArray(cached) && cached.length > 0) return cached;
+
+  try {
+    const res = await scraperAxios.get(dtUrl, { headers: BROWSER_HEADERS, timeout: 8000 });
+    const html = typeof res.data === 'string' ? res.data : '';
+    if (isWafOrEmptyHtml(res.status, html)) return [];
+
+    const $ = cheerio.load(html);
+    const candidates = [];
+    $('a[href*="/wol/d/"]').each((_, el) => {
+      const href = resolveAbsoluteUrl($(el).attr('href'), dtUrl);
+      if (!href) return;
+      const cleanHref = href.split('#')[0].split('?')[0];
+      const text = $(el).text().replace(/\s+/g, ' ').trim();
+      const normText = normalizeAscii(text);
+      let score = 0;
+
+      // MWB doc IDs on WOL follow 2020YYxxx pattern; prioritize Cahier / Workbook links
+      if (/\/wol\/d\/[^/]+\/[^/]+\/2020\d+/i.test(cleanHref)) score += 40;
+      if (
+        normText.includes('cahier') ||
+        normText.includes('meeting workbook') ||
+        normText.includes('guia de actividades')
+      ) {
+        score += 35;
+      }
+      if (normText.includes(dateInfo.monthName)) score += 15;
+      const words = new Set(tokenizeNormalized(text));
+      if (words.has(dateInfo.startDay)) score += 25;
+
+      // Deprioritize "Examinons les Ecritures" (110...) & previous Watchtower summaries unless nothing else exists
+      if (/\/wol\/d\/[^/]+\/[^/]+\/11020\d+/i.test(cleanHref)) score -= 25;
+      if (normText.includes('sommaire')) score -= 15;
+
+      candidates.push({ url: cleanHref, score });
+    });
+
+    const uniqueSorted = [];
+    const seen = new Set();
+    for (const c of candidates.sort((a, b) => b.score - a.score)) {
+      if (!seen.has(c.url) && c.score > 0) {
+        seen.add(c.url);
+        uniqueSorted.push(c.url);
+      }
+    }
+
+    if (uniqueSorted.length > 0) {
+      await setCachedValue(cacheKey, uniqueSorted, 86400 * 7);
+    }
+    return uniqueSorted;
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -255,7 +394,7 @@ export async function resolvePubMediaForUrl(urlStr = '', lang = 'fr') {
   if (!meta.pub) return null;
 
   const { mediatorLang } = getSiteConfig(lang);
-  const cacheKey = `pubmedia:v1:${meta.pub}:${meta.issue || 'all'}:${mediatorLang}`;
+  const cacheKey = `pubmedia:v2:${meta.pub}:${meta.issue || 'all'}:${mediatorLang}`;
   let pubData = await getCachedValue(cacheKey);
 
   if (!pubData) {
@@ -308,12 +447,29 @@ export async function resolvePubMediaForUrl(urlStr = '', lang = 'fr') {
     const slugTokens = tokenizeNormalized(meta.articleSlug).filter(
       (t) => !/^(programme|pour|reunion|vie|et|ministere|du|au|les|des|une|dans|sur|la|le|de)$/.test(t)
     );
-    let bestScore = 0;
+    const slugDayNumbers = slugTokens.filter((t) => /^\d{1,2}$/.test(t));
+
+    let bestScore = -999;
     for (const art of articles) {
       const artTokens = new Set(tokenizeNormalized(art.title));
       let score = 0;
+      let dayMatches = 0;
       for (const tok of slugTokens) {
-        if (artTokens.has(tok)) score += tok.length >= 4 ? 3 : 1;
+        if (artTokens.has(tok)) {
+          if (/^\d{1,2}$/.test(tok)) {
+            score += 8;
+            dayMatches += 1;
+          } else {
+            score += tok.length >= 4 ? 4 : 2;
+          }
+        }
+      }
+      if (slugDayNumbers.length > 0) {
+        if (dayMatches === slugDayNumbers.length) {
+          score += 20;
+        } else if (dayMatches === 0) {
+          score -= 10;
+        }
       }
       if (score > bestScore) {
         bestScore = score;
@@ -563,9 +719,51 @@ function extractFirstMeaningfulParagraph(mainText = '') {
   return (descriptive || lines[0]).slice(0, 240);
 }
 
-export async function scrapeSingleUrl(url, { deepScraping = false, skipSubLinks = false, lang = 'fr' } = {}) {
+function extractHtmlBodyRoot($) {
+  const primaryRoot = $('#articleArticle, .syn-body').first();
+  if (primaryRoot.length > 0) return primaryRoot;
+
+  const articles = $('article').filter((_, el) => $(el).parents('article').length === 0);
+  if (articles.length > 1) {
+    const combinedDiv = $('<div></div>');
+    articles.each((_, el) => {
+      combinedDiv.append($(el).clone());
+    });
+    return combinedDiv;
+  }
+
+  const singleRoot = $('article, main, #article, #content').first();
+  return singleRoot.length > 0 ? singleRoot : $('body');
+}
+
+function classifySubLinkPriority(href = '', linkText = '', surroundingText = '') {
+  const normLink = normalizeAscii(linkText);
+  const normCtx = normalizeAscii(surroundingText);
+  // Deprioritize songs so they never displace study references or book study stories
+  if (/^(cantique|song|cantico)\b/.test(normLink)) return 5;
+  // Top priority: Congregation Bible Study (lfb, bt, lff, rr, cl)
+  if (
+    /\b(lfb|lff|bt|rr|cl|ypq)\b/.test(normLink) ||
+    normCtx.includes('etude biblique') ||
+    normCtx.includes('congregation bible study') ||
+    normCtx.includes('estudio biblico')
+  ) {
+    return 100;
+  }
+  // High priority: Spiritual Gems & Ministry references (it, w, wp, lmd, th)
+  if (/\b(it|lmd|th|w\d{2}|wp\d{2})\b/.test(normLink) || href.includes('/wol/pc/')) {
+    return 85;
+  }
+  return 40;
+}
+
+export async function scrapeSingleUrl(
+  url,
+  { deepScraping = false, skipSubLinks = false, prioritizeStudySubLinks = false, lang = 'fr' } = {}
+) {
   const cleanUrl = url.trim();
-  const cacheKey = `scrape:v5:${cleanUrl}:${deepScraping ? 'deep' : skipSubLinks ? 'fast' : 'std'}`;
+  const modeTag = prioritizeStudySubLinks ? 'study' : deepScraping ? 'deep' : skipSubLinks ? 'fast' : 'std';
+  const cacheKey = `scrape:v7:${cleanUrl}:${modeTag}`;
   const cached = await getCachedValue(cacheKey);
   if (cached) return cached;
 
@@ -650,13 +848,12 @@ export async function scrapeSingleUrl(url, { deepScraping = false, skipSubLinks 
 
     result.title = extractedTitle;
 
-    // Remove chrome before parsing body
+    // Remove chrome before parsing body (keep <aside> as WOL wraps study questions/review boxes inside <aside>)
     $(
-      'script, style, nav, footer, aside, .navigation, .site-header, .site-footer, .advertisement, .share-options'
+      'script, style, nav, footer, aside.sidebar, .navigation, .site-header, .site-footer, .advertisement, .share-options'
     ).remove();
 
-    const contentRoot = $('#articleArticle, .syn-body, article, main, #article').first();
-    const rootNode = contentRoot.length > 0 ? contentRoot : $('body');
+    const rootNode = extractHtmlBodyRoot($);
 
     const seenImgs = new Set();
     if (isUsefulContentImage(ogImage)) {
@@ -749,7 +946,12 @@ export async function scrapeSingleUrl(url, { deepScraping = false, skipSubLinks 
           if (linkText.length > 3) {
             result.relatedArticles.push({ title: linkText, url: href });
           }
-          subLinks.push(href);
+          const surroundingText = $a.closest('p, div, li').text().replace(/\s+/g, ' ').trim();
+          subLinks.push({
+            url: href,
+            text: linkText,
+            priority: classifySubLinkPriority(href, linkText, surroundingText),
+          });
         }
       }
     });
@@ -804,59 +1006,108 @@ export async function scrapeSingleUrl(url, { deepScraping = false, skipSubLinks 
 
     result.description = ogDesc || extractFirstMeaningfulParagraph(mainText);
 
-    const subLimit = skipSubLinks ? 0 : deepScraping ? 4 : 2;
-    const uniqueSubLinks = subLimit > 0 ? [...new Set(subLinks)].slice(0, subLimit) : [];
+    const subLimit = skipSubLinks ? 0 : prioritizeStudySubLinks || deepScraping ? 8 : 3;
+    const sortedSubLinks = [...subLinks].sort((a, b) => b.priority - a.priority);
+    const filteredSubLinks =
+      sortedSubLinks.some((s) => s.priority >= 40)
+        ? sortedSubLinks.filter((s) => s.priority >= 40)
+        : sortedSubLinks;
+    const selectedSubLinks = subLimit > 0 ? filteredSubLinks.slice(0, subLimit) : [];
+
     let subText = '';
-    if (uniqueSubLinks.length > 0) {
-      const subParts = [];
-      for (const subUrl of uniqueSubLinks) {
-        try {
-          const subRes = await scraperAxios.get(subUrl, {
-            headers: BROWSER_HEADERS,
-            timeout: 12000,
-          });
-          const subHtml = typeof subRes.data === 'string' ? subRes.data : '';
-          if (!isWafOrEmptyHtml(subRes.status, subHtml)) {
-            const $sub = cheerio.load(subHtml);
-            $sub('script, style, nav, footer, header, aside, .navigation').remove();
-            const subNodes = $sub('#articleArticle, .syn-body, article, main').first();
-            if (subNodes.length > 0) {
-              subNodes.find('img').each((_, imgEl) => {
-                const sSrc = resolveAbsoluteUrl(
-                  $sub(imgEl).attr('src') || $sub(imgEl).attr('data-src'),
-                  subUrl
-                );
-                const sCap =
-                  $sub(imgEl).closest('figure').find('figcaption').text().trim() ||
-                  $sub(imgEl).attr('alt')?.trim() ||
-                  '';
-                if (isUsefulContentImage(sSrc)) {
-                  if (!seenImgs.has(sSrc)) {
-                    seenImgs.add(sSrc);
-                    result.images.push({ url: sSrc, caption: sCap || 'Illustration associée', alt: sCap });
-                  }
-                  $sub(imgEl).replaceWith(
-                    `\n[IMAGE_EXTRAITE: ${sSrc}${sCap ? ` | Légende: ${sCap}` : ''}]\n`
-                  );
+    if (selectedSubLinks.length > 0) {
+      const subResults = await Promise.all(
+        selectedSubLinks.map(async (subEntry) => {
+          const subUrl = subEntry.url;
+          try {
+            let subRes = await scraperAxios.get(subUrl, {
+              headers: BROWSER_HEADERS,
+              timeout: 12000,
+            });
+            let subHtml = typeof subRes.data === 'string' ? subRes.data : '';
+            if (isWafOrEmptyHtml(subRes.status, subHtml)) {
+              // If sub-link pointed to jw.org WAF and has meaningful label, try resolving it on WOL HTTP 200
+              if (subUrl.includes('jw.org') && subEntry.text && subEntry.priority >= 80) {
+                const wolMatches = await tryDirectHttpSiteSearch(subEntry.text, lang, 1);
+                if (wolMatches[0]) {
+                  subRes = await scraperAxios.get(wolMatches[0], {
+                    headers: BROWSER_HEADERS,
+                    timeout: 12000,
+                  });
+                  subHtml = typeof subRes.data === 'string' ? subRes.data : '';
                 }
-              });
-              const sText = convert(subNodes.html() || '', {
-                wordwrap: false,
-                selectors: [{ selector: 'a', options: { ignoreHref: true } }],
-              }).trim();
-              if (sText) {
-                subParts.push(`\n\n--- SOUS-ARTICLE (${cleanArticleTitle($sub('title').text().trim())}) [${subUrl}] ---\n${sText.substring(0, 4500)}`);
               }
             }
+            if (isWafOrEmptyHtml(subRes.status, subHtml)) return '';
+
+            const $sub = cheerio.load(subHtml);
+            $sub('script, style, nav, footer, body > header, .site-header, .navigation').remove();
+            const subNodes = extractHtmlBodyRoot($sub);
+            if (!subNodes || subNodes.length === 0) return '';
+
+            subNodes.find('img').each((_, imgEl) => {
+              const sSrc = resolveAbsoluteUrl(
+                $sub(imgEl).attr('src') || $sub(imgEl).attr('data-src'),
+                subUrl
+              );
+              const sCap =
+                $sub(imgEl).closest('figure').find('figcaption').text().trim() ||
+                $sub(imgEl).attr('alt')?.trim() ||
+                '';
+              if (isUsefulContentImage(sSrc)) {
+                if (!seenImgs.has(sSrc)) {
+                  seenImgs.add(sSrc);
+                  result.images.push({ url: sSrc, caption: sCap || 'Illustration associée', alt: sCap });
+                }
+                $sub(imgEl).replaceWith(
+                  `\n[IMAGE_EXTRAITE: ${sSrc}${sCap ? ` | Légende: ${sCap}` : ''}]\n`
+                );
+              }
+            });
+
+            let sText = convert(subNodes.html() || '', {
+              wordwrap: false,
+              selectors: [{ selector: 'a', options: { ignoreHref: true } }],
+            })
+              .replace(/\n{3,}/g, '\n\n')
+              .trim();
+
+            // If /wol/pc/ snippet is short (<500 chars) and links to a full /wol/d/ article, follow the full doc once
+            if (sText.length < 500 && subEntry.priority >= 80) {
+              const fullDocHref = resolveAbsoluteUrl($sub('a[href*="/wol/d/"]').first().attr('href'), subUrl);
+              if (fullDocHref) {
+                const fullRes = await scraperAxios.get(fullDocHref, { headers: BROWSER_HEADERS, timeout: 10000 });
+                const fullHtml = typeof fullRes.data === 'string' ? fullRes.data : '';
+                if (!isWafOrEmptyHtml(fullRes.status, fullHtml)) {
+                  const $full = cheerio.load(fullHtml);
+                  $full('script, style, nav, footer, body > header, .site-header, .navigation').remove();
+                  const fullRoot = extractHtmlBodyRoot($full);
+                  const fullText = convert(fullRoot.html() || '', {
+                    wordwrap: false,
+                    selectors: [{ selector: 'a', options: { ignoreHref: true } }],
+                  })
+                    .replace(/\n{3,}/g, '\n\n')
+                    .trim();
+                  if (fullText.length > sText.length) {
+                    sText = fullText;
+                  }
+                }
+              }
+            }
+
+            if (!sText) return '';
+            const perSubLimit = subEntry.priority >= 95 ? 10500 : 3500;
+            const labelTitle = subEntry.text || cleanArticleTitle($sub('title').text().trim());
+            return `\n\n--- SOUS-ARTICLE (${labelTitle}) [${subUrl}] ---\n${sText.substring(0, perSubLimit)}`;
+          } catch {
+            return '';
           }
-        } catch {
-          // Ignore individual sub-link errors
-        }
-      }
-      subText = subParts.join('');
+        })
+      );
+      subText = subResults.filter(Boolean).join('');
     }
 
-    const textLimit = deepScraping ? 20000 : 14000;
+    const textLimit = prioritizeStudySubLinks || deepScraping ? 30000 : 14000;
     result.text = (mainText + subText).substring(0, textLimit);
     result.scrapedOk = result.text.length > 100;
 
@@ -896,7 +1147,7 @@ function scoreWolCandidate(title = '', href = '', query = '') {
   const normTitle = normalizeAscii(title);
   const queryTokens = tokenizeNormalized(query).filter(
     (t) =>
-      !/^(que|qui|quoi|quel|quelle|quels|quelles|comment|pourquoi|quand|est|sont|dit|bible|biblique|les|des|une|dans|avec|pour|sur|par|aux|what|does|the|say|about|how|why)$/.test(
+      !/^(que|qui|quoi|quel|quelle|quels|quelles|comment|pourquoi|quand|est|sont|dit|bible|biblique|les|des|une|dans|avec|pour|sur|par|aux|du|au|what|does|the|say|about|how|why)$/.test(
         t
       )
   );
@@ -905,15 +1156,28 @@ function scoreWolCandidate(title = '', href = '', query = '') {
   let score = 0;
   let matchedCount = 0;
   const titleWords = new Set(tokenizeNormalized(title));
+  const queryDayNums = queryTokens.filter((t) => /^\d{1,2}$/.test(t));
+  let dayMatchedCount = 0;
 
   for (const tok of queryTokens) {
     if (titleWords.has(tok)) {
-      score += tok.length >= 4 ? 12 : 5;
+      if (/^\d{1,2}$/.test(tok)) {
+        score += 12;
+        dayMatchedCount += 1;
+      } else {
+        score += tok.length >= 4 ? 12 : 5;
+      }
       matchedCount += 1;
-    } else if (normTitle.includes(tok)) {
+    } else if (!/^\d{1,2}$/.test(tok) && normTitle.includes(tok)) {
       score += 6;
       matchedCount += 1;
     }
+  }
+
+  // Exact week day coverage vs wrong week penalty
+  if (queryDayNums.length > 0) {
+    if (dayMatchedCount === queryDayNums.length) score += 28;
+    else if (dayMatchedCount === 0) score -= 18;
   }
 
   // Exact or near-exact full title coverage bonus
@@ -942,16 +1206,16 @@ async function tryDirectHttpSiteSearch(query, lang = 'fr', limit = 6) {
   const stopWords = new Set([
     'que', 'qui', 'quoi', 'quel', 'quelle', 'quels', 'quelles', 'comment', 'pourquoi',
     'quand', 'est', 'sont', 'dit', 'bible', 'biblique', 'les', 'des', 'une', 'dans',
-    'avec', 'pour', 'sur', 'par', 'aux', 'what', 'does', 'the', 'say', 'about',
+    'avec', 'pour', 'sur', 'par', 'aux', 'du', 'au', 'what', 'does', 'the', 'say', 'about',
     'how', 'why', 'dice', 'sobre', 'como',
   ]);
   const keywordTokens = cleanQ
     .toLowerCase()
     .replace(/[?!.,;:«»"()']/g, ' ')
     .split(/\s+/)
-    .filter((w) => w.length >= 3 && !stopWords.has(w));
-  const keywordFallback = keywordTokens.slice(0, 5).join(' ');
-  const corePairFallback = keywordTokens.slice(0, 2).join(' ');
+    .filter((w) => (w.length >= 3 || /^\d{1,2}$/.test(w)) && !stopWords.has(w));
+  const keywordFallback = keywordTokens.slice(0, 6).join(' ');
+  const corePairFallback = keywordTokens.slice(0, 3).join(' ');
 
   // NEVER include wolHome here (scraped unrelated homepage "Décembre" calendar links!)
   const searchTargets = [
@@ -1031,6 +1295,7 @@ export async function searchAndScrapeJW({
   contentOptions = {},
   deepScraping = false,
   skipSubLinks = false,
+  prioritizeStudySubLinks = false,
   maxScrapePages = 3,
   skipAiGrounding = false,
   multiSourceSearch = false,
@@ -1079,11 +1344,24 @@ export async function searchAndScrapeJW({
   let discoveredUrls = [...allDirectUrls];
   let usedCache = false;
 
+  const urlMeta = allDirectUrls.length > 0 ? parseJwOrgUrlMetadata(allDirectUrls[0], lang) : null;
+  const meetingDateCandidate = extractMeetingDateCandidate(
+    `${allDirectUrls[0] || ''} ${cleanQuery}`,
+    urlMeta
+  );
+
+  if (meetingDateCandidate && discoveredUrls.length === 0) {
+    const dtUrls = await resolveWolMeetingDateUrl(meetingDateCandidate, lang);
+    if (dtUrls.length > 0) {
+      discoveredUrls = dtUrls.slice(0, Math.max(maxScrapePages, 2));
+    }
+  }
+
   const shouldRunSiteSearch =
     cleanQuery && (discoveredUrls.length === 0 || multiSourceSearch);
 
   if (shouldRunSiteSearch) {
-    const searchCacheKey = `jwsearch:v4:${cleanQuery.toLowerCase()}:${lang}:${maxScrapePages}`;
+    const searchCacheKey = `jwsearch:v5:${cleanQuery.toLowerCase()}:${lang}:${maxScrapePages}`;
     const cachedSearch = await getCachedValue(searchCacheKey);
     if (cachedSearch && Array.isArray(cachedSearch.urls) && cachedSearch.urls.length > 0) {
       discoveredUrls = [...new Set([...discoveredUrls, ...cachedSearch.urls])].slice(
@@ -1188,30 +1466,40 @@ Retourne les URLs exactes trouvées ainsi qu'un résumé factuel détaillé des 
 
   if (discoveredUrls.length > 0) {
     const scrapeResults = await Promise.all(
-      discoveredUrls.slice(0, maxScrapePages).map((u) => scrapeSingleUrl(u, { deepScraping, skipSubLinks, lang }))
+      discoveredUrls
+        .slice(0, maxScrapePages)
+        .map((u) => scrapeSingleUrl(u, { deepScraping, skipSubLinks, prioritizeStudySubLinks, lang }))
     );
 
     let okPages = scrapeResults.filter((p) => p.scrapedOk);
     const wafBlockedPages = scrapeResults.filter((p) => p.wafBlocked);
 
-    // If direct jw.org URL hit 202 WAF, resolve the exact matching article on WOL using pub-media's exact title or slug keywords
+    // If direct jw.org URL hit 202 WAF, resolve first via WOL exact meeting date (/wol/dt/...), then via pub-media title / slug
     if (okPages.length === 0 && wafBlockedPages.length > 0) {
-      const slugQuery =
-        bundle.publicationInfo?.matchedTitle ||
-        cleanQuery ||
-        extractKeywordsFromUrl(wafBlockedPages[0].url);
-      if (slugQuery) {
-        const wolFallbackUrls = await tryDirectHttpSiteSearch(slugQuery, lang, Math.max(maxScrapePages, 4));
-        if (wolFallbackUrls.length > 0) {
-          const wolResults = await Promise.all(
-            wolFallbackUrls.slice(0, Math.min(maxScrapePages, 4)).map((u) => scrapeSingleUrl(u, { deepScraping, skipSubLinks, lang }))
-          );
-          const wolOk = wolResults.filter((p) => p.scrapedOk);
-          if (wolOk.length > 0) {
-            okPages = wolOk;
-            // Always keep the user's real jw.org URL first!
-            bundle.urls = [...new Set([...discoveredUrls, ...wolFallbackUrls])].slice(0, 6);
-          }
+      let wolFallbackUrls = [];
+      if (meetingDateCandidate) {
+        wolFallbackUrls = await resolveWolMeetingDateUrl(meetingDateCandidate, lang);
+      }
+      if (wolFallbackUrls.length === 0) {
+        const slugQuery =
+          bundle.publicationInfo?.matchedTitle ||
+          cleanQuery ||
+          extractKeywordsFromUrl(wafBlockedPages[0].url);
+        if (slugQuery) {
+          wolFallbackUrls = await tryDirectHttpSiteSearch(slugQuery, lang, Math.max(maxScrapePages, 4));
+        }
+      }
+      if (wolFallbackUrls.length > 0) {
+        const wolResults = await Promise.all(
+          wolFallbackUrls
+            .slice(0, Math.min(maxScrapePages, 4))
+            .map((u) => scrapeSingleUrl(u, { deepScraping, skipSubLinks, prioritizeStudySubLinks, lang }))
+        );
+        const wolOk = wolResults.filter((p) => p.scrapedOk);
+        if (wolOk.length > 0) {
+          okPages = wolOk;
+          // Always keep the user's real jw.org URL first!
+          bundle.urls = [...new Set([...discoveredUrls, ...wolFallbackUrls])].slice(0, 6);
         }
       }
     }
@@ -1222,8 +1510,8 @@ Retourne les URLs exactes trouvées ainsi qu'un résumé factuel détaillé des 
         ? deepScraping
           ? 24000
           : 18000
-        : deepScraping
-          ? 20000
+        : prioritizeStudySubLinks || deepScraping
+          ? 30000
           : 14000;
       const perPageBudget = Math.max(2400, Math.floor(totalBudget / okPages.length));
 

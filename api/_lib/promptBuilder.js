@@ -84,6 +84,31 @@ export function buildContentInclusionBlock({
   return lines.join('\n');
 }
 
+export function buildCompactScrapedBundle(bundle = null) {
+  if (!bundle) return null;
+  const pages = Array.isArray(bundle.scrapedPages) ? bundle.scrapedPages : [];
+  let compactCombined = '';
+  if (pages.length > 0) {
+    const totalCompactBudget = 5600;
+    const perPageCompact = Math.max(900, Math.floor(totalCompactBudget / pages.length));
+    compactCombined = pages
+      .map((p) => `### SOURCE : ${p.title || p.url} (${p.url})\n${String(p.text || '').substring(0, perPageCompact)}`)
+      .join('\n\n---\n\n')
+      .substring(0, totalCompactBudget);
+  } else if (bundle.combinedText) {
+    compactCombined = String(bundle.combinedText).substring(0, 5600);
+  }
+
+  return {
+    ...bundle,
+    combinedText: compactCombined,
+    groundedSummary: bundle.groundedSummary ? String(bundle.groundedSummary).substring(0, 2200) : '',
+    images: Array.isArray(bundle.images) ? bundle.images.slice(0, 4) : [],
+    videos: Array.isArray(bundle.videos) ? bundle.videos.slice(0, 4) : [],
+    relatedArticles: Array.isArray(bundle.relatedArticles) ? bundle.relatedArticles.slice(0, 4) : [],
+  };
+}
+
 export function buildUltraStructuredTemplate({
   roleInstruction,
   modeTitle,
@@ -98,6 +123,7 @@ export function buildUltraStructuredTemplate({
   diagnostic = 'Diagnostic : [Recherche]',
   includeTopTitleAndDate = true,
   searchSynthesisMode = false,
+  ministryExpandedFormat = false,
 }) {
   const siteCfg = getSiteConfig(lang);
   const urlList = scrapedBundle?.urls?.length > 0 ? scrapedBundle.urls.join('\n- ') : `${siteCfg.wolHome}\n- ${siteCfg.jwSearchBase}`;
@@ -107,6 +133,23 @@ export function buildUltraStructuredTemplate({
     : scrapedBundle?.groundedSummary
       ? `CONTEXTE DE RECHERCHE GROUNDED (WOL / JW.ORG) :\n"""\n${scrapedBundle.groundedSummary}\n"""`
       : '';
+
+  const pillarHierarchyBlock = ministryExpandedFormat
+    ? `   Respecte scrupuleusement cette hiérarchie exacte POUR CHAQUE QUESTION :
+   - **Réponse détaillée & Explication des versets :** [Réponse complète, claire et pédagogique expliquant en détail tous les versets bibliques et références associés à la question.]
+   o **Réponses (Informations Clés) :**
+     - *[Réponse doctrinale directe et concise tirée des sources, INTÉGRALEMENT EN ITALIQUE avec les **mots-clés importants en gras**.]*
+   o **Commentaires :**
+     - [Explication orale naturelle et fluide pour répondre facilement à main levée.]
+   o **Applications :**
+     - [Application concrète et personnelle au quotidien.]`
+    : `   Respecte scrupuleusement cette hiérarchie exacte avec le marqueur \`o\` :
+   o **Réponses (Informations Clés) :**
+     - *[Réponse doctrinale exacte et directe tirée des sources, INTÉGRALEMENT EN ITALIQUE avec les **mots-clés importants en gras**.]*
+   o **Commentaires :**
+     - [Explication claire et naturelle pour s'exprimer facilement à l'oral.]
+   o **Applications :**
+     - [Application concrète et personnelle au quotidien.]`;
 
   const structureBlock = searchSynthesisMode
     ? `FORMAT OBLIGATOIRE POUR LA RECHERCHE MULTI-SOURCES (MARKDOWN GFM STRICT, ZÉRO BALISE HTML) :
@@ -144,14 +187,8 @@ ${
    > - **Verset Clé :** ...
    > - **Idée Maîtresse :** ...
 4. **Tableau Synthétique** : Un tableau Markdown clair (\`| Section / Question | Verset Clé | Idée Directrice |\`) résumant l'essentiel de l'étude ou du plan.
-5. **Corps Principal & Modèle à 3 Piliers (OBLIGATOIRE POUR CHAQUE QUESTION OU POINT CLÉ)** :
-   Respecte scrupuleusement cette hiérarchie exacte avec le marqueur \`o\` :
-   o **Réponses (Informations Clés) :**
-     - *[Réponse doctrinale exacte et directe tirée des sources, INTÉGRALEMENT EN ITALIQUE avec les **mots-clés importants en gras**.]*
-   o **Commentaires :**
-     - [Explication claire et naturelle pour s'exprimer facilement à l'oral.]
-   o **Applications :**
-     - [Application concrète et personnelle au quotidien.]
+5. **Corps Principal (OBLIGATOIRE POUR CHAQUE QUESTION OU POINT CLÉ)** :
+${pillarHierarchyBlock}
 6. **Images & Analyse Visuelle Détaillée** (si des images sont extraites ou demandées) : Affiche chaque image (\`![Légende](url)\`) suivie de son analyse visuelle et spirituelle détaillée.
 7. **Accompagnements & Ressources** : Section dédiée regroupant les articles complémentaires, liens vidéos JW.org et versets clés demandés.
 8. **Fiche Pratique & Conclusion** (encadré final \`>\` avec points d'action concrets + Révision finale / "Que répondrais-tu ?" si présent dans l'article).
@@ -183,3 +220,4 @@ RÈGLES DE QUALITÉ :
 - À la toute fin, termine par la ligne exacte :
 ${diagnostic}`;
 }
+

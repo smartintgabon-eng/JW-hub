@@ -23,7 +23,11 @@ import {
   isGenericWolDescription,
   cleanArticleTitle,
 } from './_lib/jwScraper.js';
-import { buildContentInclusionBlock, buildUltraStructuredTemplate } from './_lib/promptBuilder.js';
+import {
+  buildContentInclusionBlock,
+  buildUltraStructuredTemplate,
+  buildCompactScrapedBundle,
+} from './_lib/promptBuilder.js';
 
 const PREVIEW_SCHEMA = {
   type: Type.OBJECT,
@@ -189,7 +193,7 @@ export default async function handler(req, res) {
 
     // --- CONFIRM MODE (MAX 1 GEMINI CALL + SHARED CACHE FOR GENERATION) ---
     if (confirmMode) {
-      const previewCacheKey = `preview:v4:${String(questionOrSubject).trim().toLowerCase()}:${userLanguage}`;
+      const previewCacheKey = `preview:v5:${String(questionOrSubject).trim().toLowerCase()}:${userLanguage}`;
       const cachedPreview = await getCachedValue(previewCacheKey);
       if (cachedPreview) {
         return res.json(cachedPreview);
@@ -266,7 +270,7 @@ ${rawContext}
                     responseSchema: PREVIEW_SCHEMA,
                   }),
                 }),
-              1
+              { retries: 2 }
             )
           );
 
@@ -421,7 +425,7 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       const allFoundUrls = [...new Set([...directUrls, ...parsed.extractedUrls, ...chunkUrls])].slice(0, 5);
       if (cleanQuery && (allFoundUrls.length > 0 || parsed.contexte)) {
         await setCachedValue(
-          `jwsearch:v3:${cleanQuery.toLowerCase()}:${userLanguage}`,
+          `jwsearch:v5:${cleanQuery.toLowerCase()}:${userLanguage}:6`,
           { urls: allFoundUrls, groundedSummary: parsed.contexte },
           86400 * 7
         );
@@ -493,22 +497,34 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
         : ' Intègre fidèlement toutes les images et vidéos officielles extraites ci-dessus.'
     }`;
 
-    const prompt = buildUltraStructuredTemplate({
-      roleInstruction:
-        "Tu es un assistant expert d'étude biblique basé exclusivement sur les publications officielles des Témoins de Jéhovah (wol.jw.org et jw.org).",
-      modeTitle: 'Recherche Multi-Sources & Synthèse',
-      themeTitle,
-      today,
-      lang: userLanguage,
-      userPreferences,
-      sourceInput: questionOrSubject,
-      scrapedBundle: bundle,
-      contentInclusionBlock,
-      modeSpecificRules,
-      diagnostic: bundle.diagnostic,
-      includeTopTitleAndDate: true,
-      searchSynthesisMode: !isDirectUrlOnly,
-    });
+    const buildPromptVariant = (compact = false) => {
+      const targetBundle = compact ? buildCompactScrapedBundle(bundle) : bundle;
+      const targetInclusion = compact
+        ? buildContentInclusionBlock({
+            contentOptions,
+            scrapedBundle: targetBundle,
+            articleReferences,
+          })
+        : contentInclusionBlock;
+      return buildUltraStructuredTemplate({
+        roleInstruction:
+          "Tu es un assistant expert d'étude biblique basé exclusivement sur les publications officielles des Témoins de Jéhovah (wol.jw.org et jw.org).",
+        modeTitle: 'Recherche Multi-Sources & Synthèse',
+        themeTitle,
+        today,
+        lang: userLanguage,
+        userPreferences,
+        sourceInput: questionOrSubject,
+        scrapedBundle: targetBundle,
+        contentInclusionBlock: targetInclusion,
+        modeSpecificRules,
+        diagnostic: bundle.diagnostic,
+        includeTopTitleAndDate: true,
+        searchSynthesisMode: !isDirectUrlOnly,
+      });
+    };
+
+    const prompt = buildPromptVariant(false);
 
     const hasLocalOrGrounded = Boolean(
       (bundle.combinedText && bundle.combinedText.length > 300) ||
@@ -523,14 +539,41 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
     const tools = needsTools ? [{ googleSearch: {} }] : undefined;
 
     if (body.preferJson) {
+      const compactPrompt = () => buildPromptVariant(true);
+      const retryOpts = {
+        retries: 3,
+        compactPrimaryFn: () =>
+          ai.models.generateContent({
+            model: PRIMARY_FLASH_MODEL,
+            contents: compactPrompt(),
+            config: buildModelConfig(PRIMARY_FLASH_MODEL),
+          }),
+        compactFallbackFn: () =>
+          ai.models.generateContent({
+            model: FALLBACK_FLASH_MODEL,
+            contents: compactPrompt(),
+            config: buildModelConfig(FALLBACK_FLASH_MODEL),
+          }),
+      };
+
       const genRes = tools
         ? await (async () => {
             try {
-              return await ai.models.generateContent({
-                model: PRIMARY_FLASH_MODEL,
-                contents: prompt,
-                config: buildModelConfig(PRIMARY_FLASH_MODEL, { tools }),
-              });
+              return await withRetryAndFallback(
+                () =>
+                  ai.models.generateContent({
+                    model: PRIMARY_FLASH_MODEL,
+                    contents: prompt,
+                    config: buildModelConfig(PRIMARY_FLASH_MODEL, { tools }),
+                  }),
+                () =>
+                  ai.models.generateContent({
+                    model: FALLBACK_FLASH_MODEL,
+                    contents: prompt,
+                    config: buildModelConfig(FALLBACK_FLASH_MODEL, { tools }),
+                  }),
+                { retries: 1 }
+              );
             } catch (toolErr) {
               if (!isQuotaError(toolErr) && !isTransientError(toolErr)) throw toolErr;
               return withRetryAndFallback(
@@ -546,7 +589,7 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
                     contents: prompt,
                     config: buildModelConfig(FALLBACK_FLASH_MODEL),
                   }),
-                1
+                retryOpts
               );
             }
           })()
@@ -563,7 +606,7 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
                 contents: prompt,
                 config: buildModelConfig(FALLBACK_FLASH_MODEL),
               }),
-            1
+            retryOpts
           );
 
       const fullText = (genRes?.text || '').trim();
@@ -589,14 +632,41 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
     }, 3000);
 
     try {
+      const compactPrompt = () => buildPromptVariant(true);
+      const streamRetryOpts = {
+        retries: 3,
+        compactPrimaryFn: () =>
+          ai.models.generateContentStream({
+            model: PRIMARY_FLASH_MODEL,
+            contents: compactPrompt(),
+            config: buildModelConfig(PRIMARY_FLASH_MODEL),
+          }),
+        compactFallbackFn: () =>
+          ai.models.generateContentStream({
+            model: FALLBACK_FLASH_MODEL,
+            contents: compactPrompt(),
+            config: buildModelConfig(FALLBACK_FLASH_MODEL),
+          }),
+      };
+
       let stream;
       if (tools) {
         try {
-          stream = await ai.models.generateContentStream({
-            model: PRIMARY_FLASH_MODEL,
-            contents: prompt,
-            config: buildModelConfig(PRIMARY_FLASH_MODEL, { tools }),
-          });
+          stream = await withRetryAndFallback(
+            () =>
+              ai.models.generateContentStream({
+                model: PRIMARY_FLASH_MODEL,
+                contents: prompt,
+                config: buildModelConfig(PRIMARY_FLASH_MODEL, { tools }),
+              }),
+            () =>
+              ai.models.generateContentStream({
+                model: FALLBACK_FLASH_MODEL,
+                contents: prompt,
+                config: buildModelConfig(FALLBACK_FLASH_MODEL, { tools }),
+              }),
+            { retries: 1 }
+          );
         } catch (toolErr) {
           if (!isQuotaError(toolErr) && !isTransientError(toolErr)) {
             throw toolErr;
@@ -614,7 +684,7 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
                 contents: prompt,
                 config: buildModelConfig(FALLBACK_FLASH_MODEL),
               }),
-            1
+            streamRetryOpts
           );
         }
       } else {
@@ -631,15 +701,42 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
               contents: prompt,
               config: buildModelConfig(FALLBACK_FLASH_MODEL),
             }),
-          1
+          streamRetryOpts
         );
       }
 
-      for await (const chunk of stream) {
-        const text = chunk?.text;
-        if (text) {
-          firstChunkSent = true;
-          res.write(text);
+      try {
+        for await (const chunk of stream) {
+          const text = chunk?.text;
+          if (text) {
+            firstChunkSent = true;
+            res.write(text);
+          }
+        }
+      } catch (iterErr) {
+        if (!firstChunkSent && (isTransientError(iterErr) || isQuotaError(iterErr))) {
+          const fallbackRes = await withRetryAndFallback(
+            () =>
+              ai.models.generateContent({
+                model: FALLBACK_FLASH_MODEL,
+                contents: compactPrompt(),
+                config: buildModelConfig(FALLBACK_FLASH_MODEL),
+              }),
+            () =>
+              ai.models.generateContent({
+                model: PRIMARY_FLASH_MODEL,
+                contents: compactPrompt(),
+                config: buildModelConfig(PRIMARY_FLASH_MODEL),
+              }),
+            { retries: 2 }
+          );
+          const fallbackText = (fallbackRes?.text || '').trim();
+          if (fallbackText) {
+            firstChunkSent = true;
+            res.write(fallbackText);
+          }
+        } else {
+          throw iterErr;
         }
       }
       res.end();

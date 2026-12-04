@@ -11,7 +11,11 @@ import {
   formatGeminiUserError,
 } from './_lib/geminiClient.js';
 import { searchAndScrapeJW, normalizeDirectUrls } from './_lib/jwScraper.js';
-import { buildContentInclusionBlock, buildUltraStructuredTemplate } from './_lib/promptBuilder.js';
+import {
+  buildContentInclusionBlock,
+  buildUltraStructuredTemplate,
+  buildCompactScrapedBundle,
+} from './_lib/promptBuilder.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
@@ -124,6 +128,7 @@ Le thème doit être court (moins de 10 mots) et percutant. Ne renvoie QUE le th
             ? `${theme || ''} ${contentString.substring(0, 120)}`.trim()
             : contentString;
 
+      const isStructuredStudy = type === 'MINISTRY' || type === 'WATCHTOWER';
       scrapedBundle = await searchAndScrapeJW({
         ai,
         query: searchQuery,
@@ -131,8 +136,9 @@ Le thème doit être court (moins de 10 mots) et percutant. Ne renvoie QUE le th
         lang: userLanguage,
         contentOptions,
         deepScraping,
-        skipSubLinks: !deepScraping,
-        maxScrapePages: deepScraping ? 2 : 1,
+        skipSubLinks: isStructuredStudy ? false : !deepScraping,
+        prioritizeStudySubLinks: isStructuredStudy,
+        maxScrapePages: isStructuredStudy || deepScraping ? 2 : 1,
         skipAiGrounding: true,
       });
 
@@ -210,27 +216,47 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
       modeTitle = `Cahier Vie et Ministère${part && part !== 'tout' ? ` — Section : ${part.replace(/_/g, ' ')}` : ''}`;
       includeTopTitleAndDate = false;
       modeSpecificRules = `DIRECTIVES SPÉCIFIQUES AU CAHIER VIE ET MINISTÈRE :
-- Base-toi scrupuleusement sur le programme fourni${part && part !== 'tout' ? `, en traitant prioritairement la section "${part.replace(/_/g, ' ')}"` : ' et traite L’INTÉGRALITÉ des 3 grandes sections'}.
+- Base-toi scrupuleusement sur la SEMAINE EXACTE et le programme scrappé fourni${part && part !== 'tout' ? `, en traitant prioritairement la section "${part.replace(/_/g, ' ')}"` : ' et traite L’INTÉGRALITÉ des 3 grandes sections'}.
 - Les titres des 3 grandes sections doivent être clairement identifiés en MAJUSCULES : **JOYAUX DE LA PAROLE DE DIEU**, **APPLIQUE-TOI AU MINISTÈRE**, **VIE CHRÉTIENNE**.
-- **JOYAUX DE LA PAROLE DE DIEU** : Rédige le script complet du discours d'introduction + pour chaque **Perle spirituelle** (y compris les recherches sur les références citées comme \`w\`, \`it\`, \`lmd\`, etc.), applique le Modèle à 3 Piliers.
-- **APPLIQUE-TOI AU MINISTÈRE** : Rédige les dialogues complets ou le script du discours en respectant exactement le cadre et le thème.
-- **VIE CHRÉTIENNE** : Pour les discussions avec l'assemblée, adopte un ton pédagogique, chaleureux et interactif (un frère s'adressant à l'assemblée) et utilise le Modèle à 3 Piliers pour chaque question et pour l'**Étude biblique de l'assemblée**.`;
+- **COUVERTURE EXHAUSTIVE DES QUESTIONS (OBLIGATOIRE)** : Ne saute AUCUNE question du cahier NI AUCUNE question issue des sous-articles scrappés (\`--- SOUS-ARTICLE ...\`).
+- **JOYAUX DE LA PAROLE DE DIEU** :
+  1. Rédige le script complet du discours d'introduction.
+  2. Pour CHAQUE question des **Perles spirituelles** (y compris la question sur le verset avec sa référence \`it\` / \`w\` scrappée ET la question ouverte *"Quelles perles spirituelles avez-vous tirées de la lecture de la Bible de cette semaine ?"*), applique obligatoirement : d'abord **Réponse détaillée & Explication des versets**, puis \`o Réponses (Informations Clés)\`, \`o Commentaires\`, \`o Applications\`.
+- **APPLIQUE-TOI AU MINISTÈRE** : Rédige les dialogues complets ou le script du discours pour chaque exposé en respectant exactement le cadre, les leçons (\`lmd\`, \`th\`) et le thème.
+- **VIE CHRÉTIENNE** :
+  1. Pour la discussion avec vidéo, adopte un ton chaleureux et réponds explicitement à CHAQUE question posée après la vidéo (Réponse détaillée + 3 Piliers).
+  2. Pour l'**Étude biblique de l'assemblée** (ex: \`lfb\` histoires ou publication citée dans le sous-lien), exploite le contenu complet du sous-article scrappé : présente les points/histoires clés et réponds individuellement à **TOUTES les questions** figurant dans ce sous-article (*Questions*, *Question de réflexion*, *Pour aller plus loin*, *Tire des leçons*, *Élargis ta réflexion*) selon le format Réponse détaillée + Explication des versets puis Modèle à 3 Piliers.`;
     }
 
-    const prompt = buildUltraStructuredTemplate({
-      roleInstruction,
-      modeTitle,
-      themeTitle: finalThemeTitle,
-      today,
-      lang: userLanguage,
-      userPreferences,
-      sourceInput: contentString,
-      scrapedBundle,
-      contentInclusionBlock,
-      modeSpecificRules,
-      diagnostic,
-      includeTopTitleAndDate,
-    });
+    const buildPromptVariant = (compact = false) => {
+      const targetBundle = compact ? buildCompactScrapedBundle(scrapedBundle) : scrapedBundle;
+      const inclusion = compact
+        ? buildContentInclusionBlock({
+            contentOptions,
+            scrapedBundle: targetBundle,
+            imageReferences,
+            videoReferences,
+            articleReferences,
+          })
+        : contentInclusionBlock;
+      return buildUltraStructuredTemplate({
+        roleInstruction,
+        modeTitle,
+        themeTitle: finalThemeTitle,
+        today,
+        lang: userLanguage,
+        userPreferences,
+        sourceInput: contentString,
+        scrapedBundle: targetBundle,
+        contentInclusionBlock: inclusion,
+        modeSpecificRules,
+        diagnostic,
+        includeTopTitleAndDate,
+        ministryExpandedFormat: type === 'MINISTRY',
+      });
+    };
+
+    const prompt = buildPromptVariant(false);
 
     // Single intelligent pass (no invalid urlContext 400 tool call)
     const hasRichLocalSource =
@@ -244,6 +270,23 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
     const tools = needsLiveTools ? [{ googleSearch: {} }] : undefined;
 
     if (body.preferJson) {
+      const compactPrompt = () => buildPromptVariant(true);
+      const retryOpts = {
+        retries: 3,
+        compactPrimaryFn: () =>
+          ai.models.generateContent({
+            model: PRIMARY_FLASH_MODEL,
+            contents: compactPrompt(),
+            config: buildModelConfig(PRIMARY_FLASH_MODEL),
+          }),
+        compactFallbackFn: () =>
+          ai.models.generateContent({
+            model: FALLBACK_FLASH_MODEL,
+            contents: compactPrompt(),
+            config: buildModelConfig(FALLBACK_FLASH_MODEL),
+          }),
+      };
+
       const genRes = tools
         ? await (async () => {
             try {
@@ -267,7 +310,7 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
                     contents: prompt,
                     config: buildModelConfig(FALLBACK_FLASH_MODEL),
                   }),
-                1
+                retryOpts
               );
             }
           })()
@@ -284,7 +327,7 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
                 contents: prompt,
                 config: buildModelConfig(FALLBACK_FLASH_MODEL),
               }),
-            1
+            retryOpts
           );
 
       const fullText = (genRes?.text || '').trim();
@@ -315,6 +358,23 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
     }, 3000);
 
     try {
+      const compactPrompt = () => buildPromptVariant(true);
+      const streamRetryOpts = {
+        retries: 3,
+        compactPrimaryFn: () =>
+          ai.models.generateContentStream({
+            model: PRIMARY_FLASH_MODEL,
+            contents: compactPrompt(),
+            config: buildModelConfig(PRIMARY_FLASH_MODEL),
+          }),
+        compactFallbackFn: () =>
+          ai.models.generateContentStream({
+            model: FALLBACK_FLASH_MODEL,
+            contents: compactPrompt(),
+            config: buildModelConfig(FALLBACK_FLASH_MODEL),
+          }),
+      };
+
       let stream;
       if (tools) {
         try {
@@ -340,7 +400,7 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
                 contents: prompt,
                 config: buildModelConfig(FALLBACK_FLASH_MODEL),
               }),
-            1
+            streamRetryOpts
           );
         }
       } else {
@@ -357,15 +417,42 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
               contents: prompt,
               config: buildModelConfig(FALLBACK_FLASH_MODEL),
             }),
-          1
+          streamRetryOpts
         );
       }
 
-      for await (const chunk of stream) {
-        const chunkText = chunk?.text;
-        if (chunkText) {
-          firstChunkSent = true;
-          res.write(chunkText);
+      try {
+        for await (const chunk of stream) {
+          const chunkText = chunk?.text;
+          if (chunkText) {
+            firstChunkSent = true;
+            res.write(chunkText);
+          }
+        }
+      } catch (iterErr) {
+        if (!firstChunkSent && (isTransientError(iterErr) || isQuotaError(iterErr))) {
+          const fallbackRes = await withRetryAndFallback(
+            () =>
+              ai.models.generateContent({
+                model: FALLBACK_FLASH_MODEL,
+                contents: compactPrompt(),
+                config: buildModelConfig(FALLBACK_FLASH_MODEL),
+              }),
+            () =>
+              ai.models.generateContent({
+                model: PRIMARY_FLASH_MODEL,
+                contents: compactPrompt(),
+                config: buildModelConfig(PRIMARY_FLASH_MODEL),
+              }),
+            { retries: 2 }
+          );
+          const fallbackText = (fallbackRes?.text || '').trim();
+          if (fallbackText) {
+            firstChunkSent = true;
+            res.write(fallbackText);
+          }
+        } else {
+          throw iterErr;
         }
       }
       res.end();

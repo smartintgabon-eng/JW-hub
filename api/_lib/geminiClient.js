@@ -269,49 +269,86 @@ export function buildModelConfig(model, extraConfig = {}) {
   return config;
 }
 
-export async function withRetryAndFallback(primaryFn, fallbackFn, retries = 2, delay = 1500) {
-  try {
-    return await primaryFn();
-  } catch (error) {
-    if (error && typeof error === 'object' && !error._model) {
-      error._model = PRIMARY_FLASH_MODEL;
-    }
+export async function withRetryAndFallback(primaryFn, fallbackFn, optionsOrRetries = 3, delay = 1100) {
+  const opts =
+    typeof optionsOrRetries === 'object' && optionsOrRetries !== null
+      ? optionsOrRetries
+      : { retries: optionsOrRetries, delay };
 
-    const quota = isQuotaError(error);
-    const authOrBadRequest = isAuthOrConfigError(error);
-    const transient = !quota && !authOrBadRequest && isTransientError(error);
+  const maxRounds = Math.max(1, Number(opts.retries ?? 3));
+  const baseDelay = Number(opts.delay ?? 1100);
+  const compactPrimaryFn = typeof opts.compactPrimaryFn === 'function' ? opts.compactPrimaryFn : null;
+  const compactFallbackFn = typeof opts.compactFallbackFn === 'function' ? opts.compactFallbackFn : null;
 
-    // Retry transient 503 spikes on the primary model with jittered backoff
-    if (transient && retries > 0) {
-      const jitter = Math.floor(Math.random() * 450);
-      await new Promise((resolve) => setTimeout(resolve, delay + jitter));
-      return withRetryAndFallback(primaryFn, fallbackFn, retries - 1, delay * 1.6);
-    }
-
-    // Never mask 400/401/403/404 invalid key or bad request errors by calling fallback
-    if (authOrBadRequest) {
-      const { httpCode } = parseGoogleErrorDetails(error);
-      // Only allow fallback on 404 (model not found), never on 400/401/403
-      if (httpCode !== 404) {
-        throw error;
-      }
-    }
-
+  const attemptSequence = [];
+  for (let round = 0; round < maxRounds; round++) {
+    attemptSequence.push({ fn: primaryFn, model: PRIMARY_FLASH_MODEL, round, compact: false });
     if (fallbackFn) {
-      try {
-        return await fallbackFn();
-      } catch (fbError) {
-        if (fbError && typeof fbError === 'object' && !fbError._model) {
-          fbError._model = FALLBACK_FLASH_MODEL;
-        }
-        // Never let a 429 on the fallback model mask the primary model's error
-        if (isQuotaError(fbError)) {
+      attemptSequence.push({ fn: fallbackFn, model: FALLBACK_FLASH_MODEL, round, compact: false });
+    }
+  }
+  if (compactPrimaryFn) {
+    attemptSequence.push({ fn: compactPrimaryFn, model: PRIMARY_FLASH_MODEL, round: maxRounds, compact: true });
+    if (compactFallbackFn) {
+      attemptSequence.push({ fn: compactFallbackFn, model: FALLBACK_FLASH_MODEL, round: maxRounds, compact: true });
+    }
+  }
+
+  let firstPrimaryError = null;
+  let lastError = null;
+
+  for (let i = 0; i < attemptSequence.length; i++) {
+    const step = attemptSequence[i];
+    try {
+      return await step.fn();
+    } catch (error) {
+      if (error && typeof error === 'object' && !error._model) {
+        error._model = step.model;
+      }
+      if (!firstPrimaryError && step.model === PRIMARY_FLASH_MODEL) {
+        firstPrimaryError = error;
+      }
+      lastError = error;
+
+      const quota = isQuotaError(error);
+      const authOrBadRequest = isAuthOrConfigError(error);
+      const transient = !quota && !authOrBadRequest && isTransientError(error);
+
+      // Never mask 400/401/403 invalid key or bad request errors
+      if (authOrBadRequest) {
+        const { httpCode } = parseGoogleErrorDetails(error);
+        if (httpCode !== 404) {
           throw error;
         }
-        throw fbError;
+      }
+
+      // If fallback hit 429 quota while primary had another non-quota error, preserve primary context unless retrying
+      if (quota && step.model === FALLBACK_FLASH_MODEL && firstPrimaryError && !isQuotaError(firstPrimaryError)) {
+        const hasMorePrimary = attemptSequence.slice(i + 1).some((s) => s.model === PRIMARY_FLASH_MODEL);
+        if (!hasMorePrimary) {
+          throw firstPrimaryError;
+        }
+      }
+
+      const hasMoreSteps = i < attemptSequence.length - 1;
+      if (!hasMoreSteps) {
+        throw error;
+      }
+
+      // Decide whether to wait before the next attempt:
+      // Wait briefly when cycling models or entering compact context mode on 503/429
+      if (transient || quota) {
+        const nextStep = attemptSequence[i + 1];
+        const waitMs = nextStep?.compact
+          ? 900
+          : nextStep?.model !== step.model
+            ? 450 + Math.floor(Math.random() * 350)
+            : Math.min(3200, Math.round(baseDelay * Math.pow(1.4, step.round))) + Math.floor(Math.random() * 400);
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
       }
     }
-
-    throw error;
   }
+
+  throw lastError || firstPrimaryError || new Error('Gemini generation failed.');
 }
+
