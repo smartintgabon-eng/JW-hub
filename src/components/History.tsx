@@ -527,7 +527,19 @@ const History: React.FC<Props> = ({ history, setHistory, settings }) => {
                   // eslint-disable-next-line @typescript-eslint/no-unused-vars
                   li: ({node, ...props}) => <li className="mb-1 text-[var(--text-color)] font-normal" {...props} />,
                   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-                  p: ({node, ...props}) => <p className="mb-4 text-[var(--text-color)]" {...props} />,
+                  p: ({node, ...props}) => {
+                    const containsBlockOrImage = (n: any): boolean => {
+                      if (!n || typeof n !== 'object') return false;
+                      if (n.type === 'element' && ['img', 'figure', 'figcaption', 'div', 'table'].includes(n.tagName)) {
+                        return true;
+                      }
+                      return Array.isArray(n.children) && n.children.some(containsBlockOrImage);
+                    };
+                    if (containsBlockOrImage(node)) {
+                      return <div className="mb-4 text-[var(--text-color)]" {...props} />;
+                    }
+                    return <p className="mb-4 text-[var(--text-color)]" {...props} />;
+                  },
                   // eslint-disable-next-line @typescript-eslint/no-unused-vars
                   blockquote: ({node, ...props}) => (
                     <blockquote className="my-6 p-5 rounded-2xl border border-white/15 bg-white/5 text-base leading-relaxed" {...props} />

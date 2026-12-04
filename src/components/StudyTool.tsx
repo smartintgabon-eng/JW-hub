@@ -194,7 +194,6 @@ const StudyTool: React.FC<Props> = ({ type, onGenerated, settings, setGlobalLoad
       } else {
         const data = await performSearch(mainLink, settings, { ...contentOptions, deepScraping }, true);
         setArticleConfirmed(data);
-        if (data.url) setMainLink(data.url); // Update with the actual found URL
       }
     } catch (err: any) {
       setError(err.message || getLocalizedText(settings, 'cannotAccessArticle'));

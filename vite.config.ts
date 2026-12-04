@@ -42,11 +42,21 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
-        navigateFallbackDenylist: [/^\/api/],
+        cleanupOutdatedCaches: true,
+        skipWaiting: true,
+        clientsClaim: true,
+        navigateFallback: null,
+        navigateFallbackDenylist: [/^\/api/i, /\/api\//i],
         runtimeCaching: [
           {
-            urlPattern: /^\/api\/.*/i,
+            urlPattern: /\/api\//i,
             handler: 'NetworkOnly',
+            method: 'GET',
+          },
+          {
+            urlPattern: /\/api\//i,
+            handler: 'NetworkOnly',
+            method: 'POST',
           },
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

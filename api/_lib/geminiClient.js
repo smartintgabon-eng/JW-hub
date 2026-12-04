@@ -24,36 +24,154 @@ export function runCoalesced(key, fn) {
   return promise;
 }
 
+export function parseGoogleErrorDetails(error) {
+  const rawStr = String(error?.message || error || '').trim();
+  let parsed = null;
+  const jsonStart = rawStr.indexOf('{');
+  if (jsonStart >= 0) {
+    try {
+      parsed = JSON.parse(rawStr.slice(jsonStart));
+    } catch {
+      parsed = null;
+    }
+  }
+
+  const errObj = parsed?.error || parsed || {};
+  const httpCode = Number(error?.status || error?.statusCode || errObj?.code || 0) || 0;
+  const grpcStatus = String(errObj?.status || error?.code || '').trim();
+  const rawMessage = String(errObj?.message || rawStr).trim();
+  const modelName = String(error?._model || '').trim();
+
+  let retryDelay = '';
+  let quotaInfo = '';
+  if (Array.isArray(errObj?.details)) {
+    for (const d of errObj.details) {
+      if (d?.retryDelay) retryDelay = String(d.retryDelay);
+      if (Array.isArray(d?.violations) && d.violations.length > 0) {
+        const v = d.violations[0];
+        if (v?.quotaMetric || v?.quotaId) {
+          quotaInfo = [v.quotaMetric, v.quotaId].filter(Boolean).join(' / ');
+        }
+      }
+      if (d?.reason && !quotaInfo) {
+        quotaInfo = String(d.reason);
+      }
+    }
+  }
+
+  return {
+    httpCode,
+    grpcStatus,
+    rawMessage,
+    modelName,
+    retryDelay,
+    quotaInfo,
+    rawStr,
+  };
+}
+
 export function isQuotaError(error) {
-  const errorStr = String(error?.message || error || '');
+  const { httpCode, grpcStatus, rawMessage, rawStr } = parseGoogleErrorDetails(error);
+  if (httpCode === 429 || grpcStatus === 'RESOURCE_EXHAUSTED') {
+    return true;
+  }
+  const combined = `${rawMessage} ${rawStr}`;
   return (
-    errorStr.includes('free_tier_requests') ||
-    errorStr.includes('RequestsPerDay') ||
-    errorStr.includes('429') ||
-    errorStr.includes('RESOURCE_EXHAUSTED') ||
-    errorStr.includes('exceeded your current quota')
+    /"code"\s*:\s*429\b/.test(combined) ||
+    combined.includes('RESOURCE_EXHAUSTED') ||
+    combined.includes('exceeded your current quota') ||
+    combined.includes('free_tier_requests') ||
+    combined.includes('RequestsPerDay') ||
+    combined.includes('TokensPerMinute') ||
+    combined.includes('RequestsPerMinute')
   );
 }
 
 export function isTransientError(error) {
   if (isQuotaError(error)) return false;
-  const errorStr = String(error?.message || error || '');
+  const { httpCode, grpcStatus, rawMessage, rawStr } = parseGoogleErrorDetails(error);
+  if (httpCode === 503 || grpcStatus === 'UNAVAILABLE') {
+    return true;
+  }
+  const combined = `${rawMessage} ${rawStr}`;
   return (
-    errorStr.includes('503') ||
-    errorStr.includes('UNAVAILABLE') ||
-    errorStr.includes('high demand') ||
-    errorStr.includes('Too Many Requests')
+    /"code"\s*:\s*503\b/.test(combined) ||
+    combined.includes('high demand') ||
+    combined.includes('currently experiencing high demand') ||
+    combined.includes('temporarily overloaded')
   );
 }
 
+export function isAuthOrConfigError(error) {
+  const { httpCode, grpcStatus, rawMessage, rawStr } = parseGoogleErrorDetails(error);
+  if (httpCode === 400 || httpCode === 401 || httpCode === 403 || httpCode === 404) {
+    return true;
+  }
+  if (
+    grpcStatus === 'INVALID_ARGUMENT' ||
+    grpcStatus === 'PERMISSION_DENIED' ||
+    grpcStatus === 'UNAUTHENTICATED' ||
+    grpcStatus === 'NOT_FOUND'
+  ) {
+    return true;
+  }
+  const combined = `${rawMessage} ${rawStr}`;
+  return (
+    combined.includes('API_KEY_INVALID') ||
+    combined.includes('API key not valid') ||
+    combined.includes('GEMINI_API_KEY is missing')
+  );
+}
+
+export function getErrorHttpStatus(error) {
+  if (isQuotaError(error)) return 429;
+  if (isTransientError(error)) return 503;
+  const { httpCode } = parseGoogleErrorDetails(error);
+  if (httpCode >= 400 && httpCode < 600) return httpCode;
+  return 500;
+}
+
 export function formatGeminiUserError(error) {
+  const { httpCode, grpcStatus, rawMessage, modelName, retryDelay, quotaInfo } =
+    parseGoogleErrorDetails(error);
+
+  const shortGoogleMsg = rawMessage
+    .replace(/\s*For more information on this error,.*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 260);
+
+  const metaParts = [];
+  if (httpCode) metaParts.push(String(httpCode));
+  else if (grpcStatus) metaParts.push(grpcStatus);
+  if (modelName) metaParts.push(modelName);
+  const metaTag = metaParts.length > 0 ? ` (${metaParts.join(' • ')})` : '';
+
+  if (
+    rawMessage.includes('API_KEY_INVALID') ||
+    rawMessage.includes('API key not valid') ||
+    rawMessage.includes('GEMINI_API_KEY is missing') ||
+    httpCode === 401 ||
+    httpCode === 403
+  ) {
+    return `⚠️ Erreur Clé API Gemini${metaTag} : ${shortGoogleMsg}. Vérifiez votre clé dans Settings > Secrets.`;
+  }
+
   if (isQuotaError(error)) {
-    return "⚠️ Quota Gemini temporairement atteint (429). Veuillez patienter quelques instants ou vérifier votre quota dans Settings > Secrets.";
+    const extraDetails = [
+      quotaInfo ? `Métrique: ${quotaInfo}` : '',
+      retryDelay ? `Réessayer dans: ${retryDelay}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | ');
+    return `⚠️ Erreur Quota Gemini${metaTag} : ${shortGoogleMsg}${extraDetails ? ` [${extraDetails}]` : ''}`;
   }
+
   if (isTransientError(error)) {
-    return "⚠️ Surcharge temporaire du modèle Gemini (503). Veuillez réessayer dans quelques secondes.";
+    return `⚠️ Surcharge temporaire Gemini${metaTag} : ${shortGoogleMsg || 'Modèle temporairement surchargé. Veuillez réessayer.'}`;
   }
-  return "Désolé, je n'ai pas pu récupérer cette information, veuillez réessayer.";
+
+  return `⚠️ Erreur Gemini${metaTag} : ${shortGoogleMsg || "Une erreur inattendue s'est produite."}`;
 }
 
 export function getFromMemoryCache(key) {
@@ -107,18 +225,16 @@ export async function setCachedValue(key, value, ttlSeconds = 86400) {
 }
 
 export function getAiClient() {
-  const candidates = [
+  // Strictly prioritize active server secret GEMINI_API_KEY (injected via Settings > Secrets)
+  const serverCandidates = [
     process.env.GEMINI_API_KEY,
     process.env.GOOGLE_API_KEY,
     process.env.API_KEY,
-    process.env.VITE_GEMINI_API_KEY,
-    process.env.VITE_GEMINI,
-    process.env.REACT_APP_GEMINI_API_KEY,
   ];
 
-  let apiKey = candidates.find((k) => k && k.trim().startsWith('AIza'));
+  let apiKey = serverCandidates.find((k) => k && k.trim().startsWith('AIza'));
   if (!apiKey) {
-    apiKey = candidates.find((k) => k && k.trim().length > 0);
+    apiKey = serverCandidates.find((k) => k && k.trim().length > 0);
   }
 
   if (!apiKey) {
@@ -157,23 +273,39 @@ export async function withRetryAndFallback(primaryFn, fallbackFn, retries = 2, d
   try {
     return await primaryFn();
   } catch (error) {
-    const errorStr = String(error?.message || error || '');
-    const quota = isQuotaError(error);
-    const notFound = errorStr.includes('404') || errorStr.includes('NOT_FOUND');
-    const transient = !quota && !notFound && isTransientError(error);
+    if (error && typeof error === 'object' && !error._model) {
+      error._model = PRIMARY_FLASH_MODEL;
+    }
 
+    const quota = isQuotaError(error);
+    const authOrBadRequest = isAuthOrConfigError(error);
+    const transient = !quota && !authOrBadRequest && isTransientError(error);
+
+    // Retry transient 503 spikes on the primary model with jittered backoff
     if (transient && retries > 0) {
       const jitter = Math.floor(Math.random() * 450);
       await new Promise((resolve) => setTimeout(resolve, delay + jitter));
       return withRetryAndFallback(primaryFn, fallbackFn, retries - 1, delay * 1.6);
     }
 
+    // Never mask 400/401/403/404 invalid key or bad request errors by calling fallback
+    if (authOrBadRequest) {
+      const { httpCode } = parseGoogleErrorDetails(error);
+      // Only allow fallback on 404 (model not found), never on 400/401/403
+      if (httpCode !== 404) {
+        throw error;
+      }
+    }
+
     if (fallbackFn) {
       try {
         return await fallbackFn();
       } catch (fbError) {
-        // If primary failed due to 503 high demand and fallback hit 429, surface the clearer 503 if not a pure quota problem
-        if (transient && isQuotaError(fbError)) {
+        if (fbError && typeof fbError === 'object' && !fbError._model) {
+          fbError._model = FALLBACK_FLASH_MODEL;
+        }
+        // Never let a 429 on the fallback model mask the primary model's error
+        if (isQuotaError(fbError)) {
           throw error;
         }
         throw fbError;

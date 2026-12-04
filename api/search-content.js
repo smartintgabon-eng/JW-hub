@@ -10,6 +10,8 @@ import {
   withRetryAndFallback,
   isQuotaError,
   isTransientError,
+  isAuthOrConfigError,
+  getErrorHttpStatus,
   formatGeminiUserError,
   runCoalesced,
 } from './_lib/geminiClient.js';
@@ -18,24 +20,53 @@ import {
   normalizeDirectUrls,
   getSiteConfig,
   extractUrlsFromText,
+  isGenericWolDescription,
+  cleanArticleTitle,
 } from './_lib/jwScraper.js';
 import { buildContentInclusionBlock, buildUltraStructuredTemplate } from './_lib/promptBuilder.js';
 
 const PREVIEW_SCHEMA = {
   type: Type.OBJECT,
   properties: {
-    previewTitle: { type: Type.STRING, description: "Titre exact de l'article" },
-    previewSummary: { type: Type.STRING, description: 'Bref résumé en 2 phrases maximum' },
+    previewTitle: { type: Type.STRING, description: "Titre exact de l'article ou du sujet" },
+    previewSummary: { type: Type.STRING, description: 'Bref résumé fidèle en 2 phrases maximum' },
     previewImage: { type: Type.STRING, description: "URL de l'image principale si fournie" },
-    previewInfos: { type: Type.STRING, description: 'Source ou date de publication' },
-    theme: { type: Type.STRING, description: "Thème de l'article" },
-    mainTheme: { type: Type.STRING, description: 'Leçon centrale ou thème principal' },
+    previewInfos: { type: Type.STRING, description: 'Nom exact et date de la publication (ex: La Tour de Garde — Janvier 2026)' },
+    theme: { type: Type.STRING, description: "Thème exact correspondant à l'article ou à la recherche" },
+    mainTheme: { type: Type.STRING, description: 'Leçon centrale ou thème principal fidèle au sujet' },
     keyVerse: { type: Type.STRING, description: 'Verset biblique clé principal' },
   },
-  required: ['previewTitle', 'previewSummary', 'theme', 'mainTheme', 'keyVerse'],
+  required: ['previewTitle', 'previewSummary', 'previewInfos', 'theme', 'mainTheme', 'keyVerse'],
 };
 
-function parseLabeledPreview(rawText = '', fallbackUrl = '', fallbackQuery = '', fallbackImage = '') {
+function formatPublicationInfos({ bundle, primaryPage, directUrls, extractedInfos = '' }) {
+  if (bundle?.publicationLabel) {
+    return bundle.publicationLabel;
+  }
+  const cleanExtracted = String(extractedInfos || '').trim();
+  if (
+    cleanExtracted &&
+    !/^https?:\/\//i.test(cleanExtracted) &&
+    !isGenericWolDescription(cleanExtracted)
+  ) {
+    return cleanExtracted;
+  }
+  if (primaryPage?.publicationInfo && !isGenericWolDescription(primaryPage.publicationInfo)) {
+    return primaryPage.publicationInfo;
+  }
+  if (directUrls?.length > 0 && directUrls[0].includes('jw.org')) {
+    return 'Publication officielle JW.ORG';
+  }
+  return 'Bibliothèque en ligne JW.ORG';
+}
+
+function parseLabeledPreview(
+  rawText = '',
+  fallbackUrl = '',
+  fallbackQuery = '',
+  fallbackImage = '',
+  fallbackInfos = ''
+) {
   const getField = (label) => {
     const regex = new RegExp(`^${label}\\s*:\\s*(.+)$`, 'im');
     const match = rawText.match(regex);
@@ -55,28 +86,43 @@ function parseLabeledPreview(rawText = '', fallbackUrl = '', fallbackQuery = '',
       !u.includes('/wol/h/') &&
       !u.includes('/rechercher/')
   );
-  const resolvedUrl = extractedUrls[0] || fallbackUrl;
+  const resolvedUrl = fallbackUrl || extractedUrls[0] || '';
 
   const rawImg = getField('IMAGE_URL');
   const resolvedImg =
-    rawImg && /^https?:\/\//i.test(rawImg) && !rawImg.toLowerCase().includes('aucune')
+    fallbackImage ||
+    (rawImg && /^https?:\/\//i.test(rawImg) && !rawImg.toLowerCase().includes('aucune')
       ? rawImg
-      : fallbackImage;
+      : '');
 
-  const title = getField('TITRE') || fallbackQuery || 'Article trouvé';
-  const summary = getField('RESUME') || 'Article prêt pour analyse structurée.';
-  const theme = getField('THEME') || title;
-  const mainTheme = getField('THEME_PRINCIPAL') || summary;
+  const rawTitle = cleanArticleTitle(getField('TITRE')) || fallbackQuery || 'Article identifié';
+  const rawSummary = getField('RESUME');
+  const summary =
+    rawSummary && !isGenericWolDescription(rawSummary)
+      ? rawSummary
+      : `Étude biblique structurée sur : ${rawTitle}.`;
+
+  const rawTheme = cleanArticleTitle(getField('THEME'));
+  const theme = rawTheme && !isGenericWolDescription(rawTheme) ? rawTheme : rawTitle;
+
+  const rawMainTheme = getField('THEME_PRINCIPAL');
+  const mainTheme =
+    rawMainTheme && !isGenericWolDescription(rawMainTheme) ? rawMainTheme : summary;
+
   const keyVerse = getField('VERSET_CLE') || '';
+  const rawInfos = getField('PUBLICATION_INFOS');
+  const previewInfos =
+    fallbackInfos ||
+    (rawInfos && !/^https?:\/\//i.test(rawInfos) && !isGenericWolDescription(rawInfos)
+      ? rawInfos
+      : 'Publication officielle JW.ORG');
 
   return {
     previewJson: {
-      previewTitle: title,
+      previewTitle: rawTitle,
       previewSummary: summary,
       previewImage: resolvedImg,
-      previewInfos: resolvedUrl.includes('wol.jw.org')
-        ? 'Bibliothèque en ligne Watchtower (wol.jw.org)'
-        : 'Site officiel JW.ORG',
+      previewInfos,
       theme,
       mainTheme,
       keyVerse,
@@ -87,10 +133,21 @@ function parseLabeledPreview(rawText = '', fallbackUrl = '', fallbackQuery = '',
   };
 }
 
+function setStreamingHeaders(res) {
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, no-transform');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') {
+    res.flushHeaders();
+  }
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ message: 'Method Not Allowed' });
   }
+
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
 
   let isConfirmMode = false;
   try {
@@ -121,39 +178,58 @@ export default async function handler(req, res) {
 
     // --- CONFIRM MODE (MAX 1 GEMINI CALL + SHARED CACHE FOR GENERATION) ---
     if (confirmMode) {
-      const previewCacheKey = `preview:v3:${String(questionOrSubject).trim().toLowerCase()}:${userLanguage}`;
+      const previewCacheKey = `preview:v4:${String(questionOrSubject).trim().toLowerCase()}:${userLanguage}`;
       const cachedPreview = await getCachedValue(previewCacheKey);
       if (cachedPreview) {
         return res.json(cachedPreview);
       }
 
-      // 1. Try cache + direct HTTP scraping + Mediator first (0 Gemini calls!)
+      // 1. Pub-media API + fast WOL HTTP 200 scraping + cache (0 Gemini calls!)
       const bundle = await searchAndScrapeJW({
         ai,
         query: questionOrSubject,
         directUrls,
         lang: userLanguage,
         contentOptions,
-        deepScraping,
+        deepScraping: false,
+        skipSubLinks: true,
+        maxScrapePages: 1,
         skipAiGrounding: true,
       });
 
       const siteCfg = getSiteConfig(userLanguage);
       const primaryPage = bundle.scrapedPages?.[0];
-      const articleUrl = bundle.urls?.[0] || directUrls[0] || siteCfg.wolHome;
+      // Always preserve the user's exact link when directUrls were provided
+      const userOrResolvedUrl = directUrls[0] || bundle.urls?.[0] || siteCfg.wolHome;
       const primaryImage = bundle.images?.[0]?.url || '';
+      const resolvedPubInfos = formatPublicationInfos({ bundle, primaryPage, directUrls });
+      const cleanQuery = String(questionOrSubject).replace(/https?:\/\/\S+/g, '').trim();
+
       const rawContext =
-        bundle.combinedText?.substring(0, 8000) ||
-        bundle.groundedSummary?.substring(0, 6000) ||
+        bundle.combinedText?.substring(0, 5000) ||
+        bundle.groundedSummary?.substring(0, 4000) ||
         '';
 
-      // Case A: Local HTTP scraping or search cache already yielded context -> 1 fast JSON formatting call (no search tool)
+      // Case A: Local HTTP scraping or pub-media metadata already yielded context -> 1 fast JSON formatting call
       if (rawContext) {
         try {
-          const previewPrompt = `Extrais les métadonnées exactes en langue "${userLanguage}" pour l'article "${articleUrl}" (requête : "${questionOrSubject}").
-Titre extrait : "${primaryPage?.title || ''}"
-Description : "${primaryPage?.description || ''}"
+          const seedTitle =
+            cleanArticleTitle(primaryPage?.title) ||
+            bundle.publicationInfo?.matchedTitle ||
+            bundle.publicationLabel ||
+            cleanQuery;
+          const previewPrompt = `Extrais les métadonnées exactes en langue "${userLanguage}" correspondant STRICTEMENT à la requête ou publication demandée.
+Requête utilisateur : "${questionOrSubject}"
+Lien cible : "${userOrResolvedUrl}"
+Nom et date de publication : "${resolvedPubInfos}"
+Titre extrait : "${seedTitle}"
+Résumé brut : "${primaryPage?.description && !isGenericWolDescription(primaryPage.description) ? primaryPage.description : ''}"
 Image principale trouvée : "${primaryImage}"
+RÈGLES STRICTES :
+- N'utilise JAMAIS de phrase générique du type "Site agréé par les Témoins de Jéhovah" ou "BIBLIOTHÈQUE EN LIGNE Watchtower".
+- "theme" doit correspondre exactement au sujet ou titre de l'article.
+- "mainTheme" doit résumer clairement l'enseignement central de cet article ou de la requête.
+- "previewInfos" doit contenir le nom et la date de la publication (jamais une URL).
 Contexte :
 """
 ${rawContext}
@@ -178,7 +254,8 @@ ${rawContext}
                     responseMimeType: 'application/json',
                     responseSchema: PREVIEW_SCHEMA,
                   }),
-                })
+                }),
+              1
             )
           );
 
@@ -187,84 +264,136 @@ ${rawContext}
             .replace(/\s*```\s*$/g, '')
             .trim();
           const jsonOutput = JSON.parse(cleanJsonText);
-          jsonOutput.url = articleUrl;
-          if (primaryImage && (!jsonOutput.previewImage || !jsonOutput.previewImage.startsWith('http'))) {
+
+          // Enforce clean sanitized values and never overwrite the user's real jw.org link
+          jsonOutput.url = userOrResolvedUrl;
+          jsonOutput.previewTitle =
+            cleanArticleTitle(jsonOutput.previewTitle) || seedTitle || 'Article identifié';
+          if (primaryImage) {
             jsonOutput.previewImage = primaryImage;
+          } else if (!jsonOutput.previewImage || !jsonOutput.previewImage.startsWith('http')) {
+            jsonOutput.previewImage = '';
           }
-          if (!jsonOutput.previewInfos) {
-            jsonOutput.previewInfos = articleUrl.includes('wol.jw.org')
-              ? 'Bibliothèque en ligne Watchtower (wol.jw.org)'
-              : 'Site officiel JW.ORG';
+          jsonOutput.previewInfos = formatPublicationInfos({
+            bundle,
+            primaryPage,
+            directUrls,
+            extractedInfos: jsonOutput.previewInfos,
+          });
+          if (!jsonOutput.previewSummary || isGenericWolDescription(jsonOutput.previewSummary)) {
+            jsonOutput.previewSummary =
+              primaryPage?.description || `Analyse structurée de : ${jsonOutput.previewTitle}.`;
+          }
+          if (!jsonOutput.theme || isGenericWolDescription(jsonOutput.theme)) {
+            jsonOutput.theme = jsonOutput.previewTitle;
+          }
+          if (!jsonOutput.mainTheme || isGenericWolDescription(jsonOutput.mainTheme)) {
+            jsonOutput.mainTheme = jsonOutput.previewSummary;
           }
 
           await setCachedValue(previewCacheKey, jsonOutput, 86400 * 3);
           return res.json(jsonOutput);
         } catch (err) {
-          if (isQuotaError(err) || isTransientError(err)) {
-            // If we already scraped the page title/summary locally, return local metadata without failing!
-            if (primaryPage?.title) {
-              const localPreview = {
-                previewTitle: primaryPage.title,
-                previewSummary: primaryPage.description || "L'article est prêt pour l'analyse.",
-                previewImage: primaryImage,
-                previewInfos: articleUrl,
-                theme: primaryPage.title,
-                mainTheme: primaryPage.description || '',
-                keyVerse: '',
-                url: articleUrl,
-              };
-              return res.json(localPreview);
-            }
-            const status = isQuotaError(err) ? 429 : 503;
-            return res.status(status).json({ error: true, message: formatGeminiUserError(err) });
+          const fallbackTitle =
+            cleanArticleTitle(primaryPage?.title) ||
+            bundle.publicationInfo?.matchedTitle ||
+            bundle.publicationLabel ||
+            cleanQuery;
+          if (fallbackTitle) {
+            const safeDesc =
+              primaryPage?.description && !isGenericWolDescription(primaryPage.description)
+                ? primaryPage.description
+                : `Article prêt pour l'analyse : ${fallbackTitle}.`;
+            const localPreview = {
+              previewTitle: fallbackTitle,
+              previewSummary: safeDesc,
+              previewImage: primaryImage,
+              previewInfos: resolvedPubInfos,
+              theme: fallbackTitle,
+              mainTheme: safeDesc,
+              keyVerse: '',
+              url: userOrResolvedUrl,
+            };
+            return res.json(localPreview);
+          }
+          if (isQuotaError(err) || isTransientError(err) || isAuthOrConfigError(err)) {
+            return res
+              .status(getErrorHttpStatus(err))
+              .json({ error: true, message: formatGeminiUserError(err) });
           }
         }
       }
 
-      // Case B: Direct URL hit WAF (202) or fresh keyword search -> 1 SINGLE unified Gemini search+preview call!
-      const cleanQuery = String(questionOrSubject).replace(/https?:\/\/\S+/g, '').trim();
-      const singleSearchTools =
-        directUrls.length > 0 ? [{ urlContext: {} }, { googleSearch: {} }] : [{ googleSearch: {} }];
-
+      // Case B: Empty local context -> Use Google Search grounding for text queries (no invalid urlContext 400!) or tool-free Gemini
       const unifiedPrompt =
         directUrls.length > 0
-          ? `Consulte exactement cette URL (${directUrls[0]}) via urlContext ou Google Search.
-Réponds en langue "${userLanguage}" STRICTEMENT avec ces lignes exactes :
-TITRE: [titre exact de l'article]
-RESUME: [bref résumé en 1-2 phrases]
-THEME: [thème de l'article]
-THEME_PRINCIPAL: [leçon centrale]
+          ? `Analyse l'article ou la publication JW.ORG correspondant à cette URL exacte : ${directUrls[0]}
+${bundle.publicationLabel ? `Publication identifiée : ${bundle.publicationLabel}\n` : ''}Réponds en langue "${userLanguage}" STRICTEMENT avec ces lignes exactes (sans aucune description générique de site) :
+TITRE: [titre exact de l'article ou de la publication]
+PUBLICATION_INFOS: [nom exact et date de la publication, ex: La Tour de Garde — Janvier 2026]
+RESUME: [bref résumé fidèle en 1-2 phrases]
+THEME: [thème exact de l'article]
+THEME_PRINCIPAL: [leçon centrale biblique]
 VERSET_CLE: [verset biblique clé principal, ex: Jean 17:3]
-IMAGE_URL: [URL d'image officielle si trouvée, sinon Aucune]
+IMAGE_URL: ${primaryImage || 'Aucune'}
 URL: ${directUrls[0]}
-CONTEXTE: [résumé détaillé des paragraphes, questions et versets clés de la page]`
-          : `Recherche exclusivement sur ${siteCfg.wolHome} (site:wol.jw.org) et ${siteCfg.jwSearchBase} (site:jw.org) l'article le plus pertinent en langue "${userLanguage}" pour : "${cleanQuery}".
-Réponds STRICTEMENT avec ces lignes exactes :
-TITRE: [titre exact de l'article trouvé]
-RESUME: [bref résumé en 1-2 phrases]
-THEME: [thème exact]
-THEME_PRINCIPAL: [leçon centrale]
+CONTEXTE: [résumé détaillé des paragraphes, questions et versets clés de l'article]`
+          : `Recherche sur les publications des Témoins de Jéhovah (${siteCfg.wolHome} et ${siteCfg.jwSearchBase}) le sujet exact en langue "${userLanguage}" : "${cleanQuery}".
+Réponds STRICTEMENT avec ces lignes exactes (sans aucune description générique de site) :
+TITRE: [titre exact correspondant à la requête "${cleanQuery}"]
+PUBLICATION_INFOS: [nom et date de la publication de référence]
+RESUME: [bref résumé fidèle répondant au sujet en 1-2 phrases]
+THEME: [thème exact correspondant à "${cleanQuery}"]
+THEME_PRINCIPAL: [leçon biblique centrale répondant à la requête]
 VERSET_CLE: [verset biblique clé principal]
-IMAGE_URL: [URL d'image officielle si trouvée, sinon Aucune]
+IMAGE_URL: ${primaryImage || 'Aucune'}
 URL: [URL exacte sur wol.jw.org ou jw.org]
-CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bibliques de l'article trouvé]`;
+CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bibliques]`;
 
-      const unifiedRes = await runCoalesced(`unified-preview:${previewCacheKey}`, () =>
-        withRetryAndFallback(
-          () =>
+      let unifiedRes;
+      if (directUrls.length === 0) {
+        try {
+          unifiedRes = await runCoalesced(`unified-preview:${previewCacheKey}`, () =>
             ai.models.generateContent({
               model: PRIMARY_FLASH_MODEL,
               contents: unifiedPrompt,
-              config: buildModelConfig(PRIMARY_FLASH_MODEL, { tools: singleSearchTools }),
-            }),
-          () =>
-            ai.models.generateContent({
-              model: FALLBACK_FLASH_MODEL,
-              contents: unifiedPrompt,
-              config: buildModelConfig(FALLBACK_FLASH_MODEL, { tools: [{ googleSearch: {} }] }),
+              config: buildModelConfig(PRIMARY_FLASH_MODEL, { tools: [{ googleSearch: {} }] }),
             })
-        )
-      );
+          );
+        } catch (toolErr) {
+          if (!isQuotaError(toolErr) && !isTransientError(toolErr)) {
+            const { httpCode } = (() => {
+              try {
+                return { httpCode: Number(toolErr?.status || 0) };
+              } catch {
+                return { httpCode: 0 };
+              }
+            })();
+            if (httpCode === 401 || httpCode === 403) throw toolErr;
+          }
+          unifiedRes = null;
+        }
+      }
+
+      if (!unifiedRes) {
+        unifiedRes = await runCoalesced(`unified-preview-notool:${previewCacheKey}`, () =>
+          withRetryAndFallback(
+            () =>
+              ai.models.generateContent({
+                model: PRIMARY_FLASH_MODEL,
+                contents: unifiedPrompt,
+                config: buildModelConfig(PRIMARY_FLASH_MODEL),
+              }),
+            () =>
+              ai.models.generateContent({
+                model: FALLBACK_FLASH_MODEL,
+                contents: unifiedPrompt,
+                config: buildModelConfig(FALLBACK_FLASH_MODEL),
+              }),
+            1
+          )
+        );
+      }
 
       const chunkUrls = (unifiedRes?.candidates?.[0]?.groundingMetadata?.groundingChunks || [])
         .map((c) => c?.web?.uri)
@@ -272,16 +401,16 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
 
       const parsed = parseLabeledPreview(
         unifiedRes?.text || '',
-        chunkUrls[0] || articleUrl,
-        cleanQuery || 'Article trouvé',
-        primaryImage
+        directUrls[0] || chunkUrls[0] || userOrResolvedUrl,
+        bundle.publicationInfo?.matchedTitle || bundle.publicationLabel || cleanQuery || 'Article identifié',
+        primaryImage,
+        bundle.publicationLabel || ''
       );
 
-      // Share discovered URLs + grounded summary in cache so clicking "Générer" uses 0 search calls!
-      const allFoundUrls = [...new Set([...parsed.extractedUrls, ...chunkUrls, ...directUrls])].slice(0, 5);
+      const allFoundUrls = [...new Set([...directUrls, ...parsed.extractedUrls, ...chunkUrls])].slice(0, 5);
       if (cleanQuery && (allFoundUrls.length > 0 || parsed.contexte)) {
         await setCachedValue(
-          `jwsearch:v2:${cleanQuery.toLowerCase()}:${userLanguage}`,
+          `jwsearch:v3:${cleanQuery.toLowerCase()}:${userLanguage}`,
           { urls: allFoundUrls, groundedSummary: parsed.contexte },
           86400 * 7
         );
@@ -291,7 +420,7 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       return res.json(parsed.previewJson);
     }
 
-    // --- PHASE 1 & 2: SEARCH & SCRAPING (SMART QUOTA) ---
+    // --- PHASE 1 & 2: SEARCH & SCRAPING (REUSE STEP 1 CACHE WHEN NOT DEEP SCRAPING) ---
     const bundle = await searchAndScrapeJW({
       ai,
       query: questionOrSubject,
@@ -299,16 +428,23 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       lang: userLanguage,
       contentOptions,
       deepScraping,
+      skipSubLinks: !deepScraping,
+      maxScrapePages: deepScraping ? 2 : 1,
+      skipAiGrounding: true,
     });
 
     if (bundle.fatalError) {
-      const status = isQuotaError(bundle.fatalError) ? 429 : 503;
+      const status = getErrorHttpStatus(bundle.fatalError);
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-      res.status(status).write(formatGeminiUserError(bundle.fatalError));
-      return res.end();
+      return res.status(status).send(formatGeminiUserError(bundle.fatalError));
     }
 
-    let themeTitle = bundle.scrapedPages?.[0]?.title || questionOrSubject || 'Recherche biblique';
+    let themeTitle =
+      cleanArticleTitle(bundle.scrapedPages?.[0]?.title) ||
+      bundle.publicationInfo?.matchedTitle ||
+      bundle.publicationLabel ||
+      questionOrSubject ||
+      'Recherche biblique';
     if (themeTitle.startsWith('http')) {
       themeTitle = "Analyse approfondie d'article";
     }
@@ -341,63 +477,154 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       includeTopTitleAndDate: true,
     });
 
-    const needsTools =
-      bundle.needsUrlContextInGeneration ||
-      (!bundle.combinedText && !bundle.groundedSummary) ||
-      Boolean(contentOptions?.includeArticles || contentOptions?.includeImages || contentOptions?.includeVideos);
-
-    const tools = needsTools
-      ? bundle.urls.length > 0
-        ? [{ urlContext: {} }, { googleSearch: {} }]
-        : [{ googleSearch: {} }]
-      : undefined;
-
-    const primaryConfig = buildModelConfig(PRIMARY_FLASH_MODEL, tools ? { tools } : {});
-    const fallbackConfig = buildModelConfig(
-      FALLBACK_FLASH_MODEL,
-      tools ? { tools: [{ googleSearch: {} }] } : {}
+    const hasLocalOrGrounded = Boolean(
+      (bundle.combinedText && bundle.combinedText.length > 300) ||
+      (bundle.groundedSummary && bundle.groundedSummary.length > 300)
+    );
+    const needsTools = Boolean(
+      bundle.needsUrlContextInGeneration && !hasLocalOrGrounded && bundle.urls.length === 0
     );
 
-    const stream = await withRetryAndFallback(
-      () =>
-        ai.models.generateContentStream({
-          model: PRIMARY_FLASH_MODEL,
-          contents: prompt,
-          config: primaryConfig,
-        }),
-      () =>
-        ai.models.generateContentStream({
-          model: FALLBACK_FLASH_MODEL,
-          contents: prompt,
-          config: fallbackConfig,
-        })
-    );
+    const tools = needsTools ? [{ googleSearch: {} }] : undefined;
 
-    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.setHeader('Transfer-Encoding', 'chunked');
+    if (body.preferJson) {
+      const genRes = tools
+        ? await (async () => {
+            try {
+              return await ai.models.generateContent({
+                model: PRIMARY_FLASH_MODEL,
+                contents: prompt,
+                config: buildModelConfig(PRIMARY_FLASH_MODEL, { tools }),
+              });
+            } catch (toolErr) {
+              if (!isQuotaError(toolErr) && !isTransientError(toolErr)) throw toolErr;
+              return withRetryAndFallback(
+                () =>
+                  ai.models.generateContent({
+                    model: PRIMARY_FLASH_MODEL,
+                    contents: prompt,
+                    config: buildModelConfig(PRIMARY_FLASH_MODEL),
+                  }),
+                () =>
+                  ai.models.generateContent({
+                    model: FALLBACK_FLASH_MODEL,
+                    contents: prompt,
+                    config: buildModelConfig(FALLBACK_FLASH_MODEL),
+                  }),
+                1
+              );
+            }
+          })()
+        : await withRetryAndFallback(
+            () =>
+              ai.models.generateContent({
+                model: PRIMARY_FLASH_MODEL,
+                contents: prompt,
+                config: buildModelConfig(PRIMARY_FLASH_MODEL),
+              }),
+            () =>
+              ai.models.generateContent({
+                model: FALLBACK_FLASH_MODEL,
+                contents: prompt,
+                config: buildModelConfig(FALLBACK_FLASH_MODEL),
+              }),
+            1
+          );
+
+      const fullText = (genRes?.text || '').trim();
+      return res.json({
+        text: fullText,
+        title: themeTitle,
+        aiExplanation: fullText,
+      });
+    }
+
+    res.status(200);
+    setStreamingHeaders(res);
+
+    let firstChunkSent = false;
+    const keepaliveTimer = setInterval(() => {
+      if (!firstChunkSent && !res.writableEnded) {
+        try {
+          res.write(' ');
+        } catch {
+          // Ignore closed socket writes
+        }
+      }
+    }, 3000);
+
     try {
+      let stream;
+      if (tools) {
+        try {
+          stream = await ai.models.generateContentStream({
+            model: PRIMARY_FLASH_MODEL,
+            contents: prompt,
+            config: buildModelConfig(PRIMARY_FLASH_MODEL, { tools }),
+          });
+        } catch (toolErr) {
+          if (!isQuotaError(toolErr) && !isTransientError(toolErr)) {
+            throw toolErr;
+          }
+          stream = await withRetryAndFallback(
+            () =>
+              ai.models.generateContentStream({
+                model: PRIMARY_FLASH_MODEL,
+                contents: prompt,
+                config: buildModelConfig(PRIMARY_FLASH_MODEL),
+              }),
+            () =>
+              ai.models.generateContentStream({
+                model: FALLBACK_FLASH_MODEL,
+                contents: prompt,
+                config: buildModelConfig(FALLBACK_FLASH_MODEL),
+              }),
+            1
+          );
+        }
+      } else {
+        stream = await withRetryAndFallback(
+          () =>
+            ai.models.generateContentStream({
+              model: PRIMARY_FLASH_MODEL,
+              contents: prompt,
+              config: buildModelConfig(PRIMARY_FLASH_MODEL),
+            }),
+          () =>
+            ai.models.generateContentStream({
+              model: FALLBACK_FLASH_MODEL,
+              contents: prompt,
+              config: buildModelConfig(FALLBACK_FLASH_MODEL),
+            }),
+          1
+        );
+      }
+
       for await (const chunk of stream) {
         const text = chunk?.text;
         if (text) {
+          firstChunkSent = true;
           res.write(text);
         }
       }
       res.end();
     } catch (streamErr) {
-      if (isQuotaError(streamErr) || isTransientError(streamErr)) {
-        res.write(`\n\n${formatGeminiUserError(streamErr)}`);
+      const formatted = formatGeminiUserError(streamErr);
+      if (!res.writableEnded) {
+        res.write(firstChunkSent ? `\n\n${formatted}` : formatted);
+        res.end();
       }
-      res.end();
+    } finally {
+      clearInterval(keepaliveTimer);
     }
   } catch (error) {
+    const status = getErrorHttpStatus(error);
     const userMessage = formatGeminiUserError(error);
     if (isConfirmMode) {
-      const status = isQuotaError(error) ? 429 : isTransientError(error) ? 503 : 500;
       return res.status(status).json({ error: true, message: userMessage });
     }
 
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.write(userMessage);
-    res.end();
+    return res.status(status).send(userMessage);
   }
 }

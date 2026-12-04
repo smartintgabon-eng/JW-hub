@@ -7,6 +7,7 @@ import {
   withRetryAndFallback,
   isQuotaError,
   isTransientError,
+  getErrorHttpStatus,
   formatGeminiUserError,
 } from './_lib/geminiClient.js';
 import { searchAndScrapeJW, normalizeDirectUrls } from './_lib/jwScraper.js';
@@ -16,6 +17,9 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ message: 'Method Not Allowed' });
   }
+
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
 
   try {
     const body = req.body || {};
@@ -92,16 +96,24 @@ Le thème doit être court (moins de 10 mots) et percutant. Ne renvoie QUE le th
       ...(Array.isArray(contentOptions?.articleLinks) ? contentOptions.articleLinks : []),
     ]);
 
+    // Enrich Watchtower/Ministry/Predication (and Discours only when URLs or media/articles are requested)
     const wantsExternalSearch =
-      directUrls.length > 0 ||
-      Boolean(
-        contentOptions?.includeArticles ||
-          contentOptions?.includeImages ||
-          contentOptions?.includeVideos
-      ) ||
-      type === 'MINISTRY' ||
-      type === 'DISCOURS' ||
-      type === 'PREDICATION';
+      type === 'DISCOURS'
+        ? directUrls.length > 0 ||
+          Boolean(
+            contentOptions?.includeArticles ||
+              contentOptions?.includeImages ||
+              contentOptions?.includeVideos ||
+              (Array.isArray(imageReferences) && imageReferences.some(Boolean)) ||
+              (Array.isArray(videoReferences) && videoReferences.some(Boolean))
+          )
+        : directUrls.length > 0 ||
+          !isManualText ||
+          Boolean(
+            contentOptions?.includeArticles ||
+              contentOptions?.includeImages ||
+              contentOptions?.includeVideos
+          );
 
     let scrapedBundle = null;
     if (wantsExternalSearch) {
@@ -119,26 +131,27 @@ Le thème doit être court (moins de 10 mots) et percutant. Ne renvoie QUE le th
         lang: userLanguage,
         contentOptions,
         deepScraping,
-        // For manual watchtower/ministry with no direct URLs, skip upfront search unless user asked for articles/videos/images
-        skipAiGrounding:
-          isManualText &&
-          directUrls.length === 0 &&
-          !contentOptions?.includeArticles &&
-          !contentOptions?.includeImages &&
-          !contentOptions?.includeVideos,
+        skipSubLinks: !deepScraping,
+        maxScrapePages: deepScraping ? 2 : 1,
+        skipAiGrounding: true,
       });
 
       if (scrapedBundle?.fatalError) {
-        const status = isQuotaError(scrapedBundle.fatalError) ? 429 : 503;
+        const status = getErrorHttpStatus(scrapedBundle.fatalError);
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-        res.status(status).write(formatGeminiUserError(scrapedBundle.fatalError));
-        return res.end();
+        return res.status(status).send(formatGeminiUserError(scrapedBundle.fatalError));
       }
     }
 
+    const cleanTitle = (scrapedBundle?.scrapedPages?.[0]?.title || '')
+      .replace(/\s*[—–|-]\s*(BIBLIOTHÈQUE EN LIGNE Watchtower|Watchtower ONLINE LIBRARY|BIBLIOTECA EN LÍNEA Watchtower)\s*$/i, '')
+      .trim();
+
     let finalThemeTitle =
       theme ||
-      scrapedBundle?.scrapedPages?.[0]?.title ||
+      cleanTitle ||
+      scrapedBundle?.publicationInfo?.matchedTitle ||
+      scrapedBundle?.publicationLabel ||
       (type === 'MINISTRY' ? 'Cahier de Réunion' : type === 'WATCHTOWER' ? 'Étude de La Tour de Garde' : 'Étude Biblique');
     if (finalThemeTitle.startsWith('http')) {
       finalThemeTitle = "Analyse de l'article";
@@ -219,64 +232,156 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
       includeTopTitleAndDate,
     });
 
-    // Single intelligent pass (ZERO double verification pass!)
+    // Single intelligent pass (no invalid urlContext 400 tool call)
     const hasRichLocalSource =
-      Boolean(scrapedBundle?.combinedText) ||
-      Boolean(scrapedBundle?.groundedSummary) ||
+      Boolean(scrapedBundle?.combinedText && scrapedBundle.combinedText.length > 300) ||
+      Boolean(scrapedBundle?.groundedSummary && scrapedBundle.groundedSummary.length > 300) ||
       (isManualText && contentString.length > 400);
-    const needsLiveTools =
-      !hasRichLocalSource ||
-      Boolean(scrapedBundle?.needsUrlContextInGeneration) ||
-      type === 'MINISTRY' ||
-      Boolean(contentOptions?.includeArticles || contentOptions?.includeImages || contentOptions?.includeVideos);
-
-    const tools = needsLiveTools
-      ? directUrls.length > 0 || scrapedBundle?.urls?.length > 0
-        ? [{ urlContext: {} }, { googleSearch: {} }]
-        : [{ googleSearch: {} }]
-      : undefined;
-
-    const primaryConfig = buildModelConfig(PRIMARY_FLASH_MODEL, tools ? { tools } : {});
-    const fallbackConfig = buildModelConfig(
-      FALLBACK_FLASH_MODEL,
-      tools ? { tools: [{ googleSearch: {} }] } : {}
+    const needsLiveTools = Boolean(
+      scrapedBundle?.needsUrlContextInGeneration && !hasRichLocalSource && directUrls.length === 0
     );
 
-    const stream = await withRetryAndFallback(
-      () =>
-        ai.models.generateContentStream({
-          model: PRIMARY_FLASH_MODEL,
-          contents: prompt,
-          config: primaryConfig,
-        }),
-      () =>
-        ai.models.generateContentStream({
-          model: FALLBACK_FLASH_MODEL,
-          contents: prompt,
-          config: fallbackConfig,
-        })
-    );
+    const tools = needsLiveTools ? [{ googleSearch: {} }] : undefined;
 
+    if (body.preferJson) {
+      const genRes = tools
+        ? await (async () => {
+            try {
+              return await ai.models.generateContent({
+                model: PRIMARY_FLASH_MODEL,
+                contents: prompt,
+                config: buildModelConfig(PRIMARY_FLASH_MODEL, { tools }),
+              });
+            } catch (toolErr) {
+              if (!isQuotaError(toolErr) && !isTransientError(toolErr)) throw toolErr;
+              return withRetryAndFallback(
+                () =>
+                  ai.models.generateContent({
+                    model: PRIMARY_FLASH_MODEL,
+                    contents: prompt,
+                    config: buildModelConfig(PRIMARY_FLASH_MODEL),
+                  }),
+                () =>
+                  ai.models.generateContent({
+                    model: FALLBACK_FLASH_MODEL,
+                    contents: prompt,
+                    config: buildModelConfig(FALLBACK_FLASH_MODEL),
+                  }),
+                1
+              );
+            }
+          })()
+        : await withRetryAndFallback(
+            () =>
+              ai.models.generateContent({
+                model: PRIMARY_FLASH_MODEL,
+                contents: prompt,
+                config: buildModelConfig(PRIMARY_FLASH_MODEL),
+              }),
+            () =>
+              ai.models.generateContent({
+                model: FALLBACK_FLASH_MODEL,
+                contents: prompt,
+                config: buildModelConfig(FALLBACK_FLASH_MODEL),
+              }),
+            1
+          );
+
+      const fullText = (genRes?.text || '').trim();
+      return res.json({
+        text: fullText,
+        title: finalThemeTitle,
+        aiExplanation: fullText,
+      });
+    }
+
+    res.status(200);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.setHeader('Transfer-Encoding', 'chunked');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof res.flushHeaders === 'function') {
+      res.flushHeaders();
+    }
+
+    let firstChunkSent = false;
+    const keepaliveTimer = setInterval(() => {
+      if (!firstChunkSent && !res.writableEnded) {
+        try {
+          res.write(' ');
+        } catch {
+          // Ignore write errors on closed sockets
+        }
+      }
+    }, 3000);
+
     try {
+      let stream;
+      if (tools) {
+        try {
+          stream = await ai.models.generateContentStream({
+            model: PRIMARY_FLASH_MODEL,
+            contents: prompt,
+            config: buildModelConfig(PRIMARY_FLASH_MODEL, { tools }),
+          });
+        } catch (toolErr) {
+          if (!isQuotaError(toolErr) && !isTransientError(toolErr)) {
+            throw toolErr;
+          }
+          stream = await withRetryAndFallback(
+            () =>
+              ai.models.generateContentStream({
+                model: PRIMARY_FLASH_MODEL,
+                contents: prompt,
+                config: buildModelConfig(PRIMARY_FLASH_MODEL),
+              }),
+            () =>
+              ai.models.generateContentStream({
+                model: FALLBACK_FLASH_MODEL,
+                contents: prompt,
+                config: buildModelConfig(FALLBACK_FLASH_MODEL),
+              }),
+            1
+          );
+        }
+      } else {
+        stream = await withRetryAndFallback(
+          () =>
+            ai.models.generateContentStream({
+              model: PRIMARY_FLASH_MODEL,
+              contents: prompt,
+              config: buildModelConfig(PRIMARY_FLASH_MODEL),
+            }),
+          () =>
+            ai.models.generateContentStream({
+              model: FALLBACK_FLASH_MODEL,
+              contents: prompt,
+              config: buildModelConfig(FALLBACK_FLASH_MODEL),
+            }),
+          1
+        );
+      }
+
       for await (const chunk of stream) {
         const chunkText = chunk?.text;
         if (chunkText) {
+          firstChunkSent = true;
           res.write(chunkText);
         }
       }
       res.end();
     } catch (streamErr) {
-      if (isQuotaError(streamErr) || isTransientError(streamErr)) {
-        res.write(`\n\n${formatGeminiUserError(streamErr)}`);
+      const formatted = formatGeminiUserError(streamErr);
+      if (!res.writableEnded) {
+        res.write(firstChunkSent ? `\n\n${formatted}` : formatted);
+        res.end();
       }
-      res.end();
+    } finally {
+      clearInterval(keepaliveTimer);
     }
   } catch (error) {
+    const status = getErrorHttpStatus(error);
     const errorMessage = formatGeminiUserError(error);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.write(errorMessage);
-    res.end();
+    return res.status(status).send(errorMessage);
   }
 }

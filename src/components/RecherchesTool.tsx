@@ -112,11 +112,10 @@ const RecherchesTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoadi
     setGlobalLoadingMessage(getLocalizedText(settings, 'articleSearchInProgress'));
 
     try {
-      // Pass confirmMode: true to performSearch to get preview data
+      // Pass confirmMode: true to performSearch to get preview data without overwriting user's query
       const data = await performSearch(query, settings, undefined, true); 
       if (data.previewTitle) {
         setArticleConfirmed(data);
-        if (data.url) setQuery(data.url); // Update with the actual found URL
       } else {
         setError(getLocalizedText(settings, 'noArticleFound'));
       }
@@ -137,8 +136,15 @@ const RecherchesTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoadi
     setGlobalLoadingMessage(getLocalizedText(settings, 'analysisInProgress'));
 
     try {
+      const confirmedUrl = articleConfirmed?.url && !String(articleConfirmed.url).includes('/wol/h/')
+        ? String(articleConfirmed.url)
+        : '';
+      const combinedSearchInput = confirmedUrl && !query.includes(confirmedUrl)
+        ? `${query}\n${confirmedUrl}`
+        : query;
+
       // Call without confirmMode to get full structured content
-      const data = await performSearch(query, settings, contentOptions, false, (text) => {
+      const data = await performSearch(combinedSearchInput, settings, contentOptions, false, (text) => {
         setStreamingText(text);
       }); 
       
@@ -152,7 +158,7 @@ const RecherchesTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoadi
         aiExplanation: data.text,
         timestamp: Date.now(),
         category: 'recherches',
-        url: [query] // Store the search query as URL
+        url: confirmedUrl ? [confirmedUrl] : [query]
       };
 
       onGenerated(study); // Redirect to history

@@ -4,8 +4,12 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 
-// Load environment variables
+// Load environment variables without letting local .env override an already-injected runtime key
+const preInjectedGeminiKey = process.env.GEMINI_API_KEY?.trim();
 dotenv.config();
+if (preInjectedGeminiKey) {
+  process.env.GEMINI_API_KEY = preInjectedGeminiKey;
+}
 
 // Import API handlers
 import searchContentHandler from './api/search-content.js';
@@ -29,7 +33,7 @@ async function startServer() {
   const app = express();
   const port = 3000;
 
-  app.use(express.json());
+  app.use(express.json({ limit: '10mb' }));
 
   // Helper to unwrap default exports
   const getHandler = (handler: any) => handler.default || handler;
@@ -43,6 +47,14 @@ async function startServer() {
       next(e);
     }
   };
+
+  // Ensure API responses are never cached by browsers, proxies, or Service Workers
+  app.use('/api', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    next();
+  });
 
   app.post('/api/search-content', wrapApiRoute(searchContentHandler));
   app.post('/api/generate-content', wrapApiRoute(generateContentHandler));
@@ -75,6 +87,14 @@ async function startServer() {
     } catch (e) {
       res.status(500).json({ error: e.message });
     }
+  });
+
+  // Never let unmatched /api/* routes fall through to SPA HTML fallback
+  app.all(['/api', '/api/*'], (req, res) => {
+    res.status(404).json({
+      error: true,
+      message: `Route API introuvable : ${req.method} ${req.path}`,
+    });
   });
 
   // Vite middleware for development

@@ -109,20 +109,18 @@ const DiscoursTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoading
     setGlobalLoadingMessage(getLocalizedText(settings, 'themeGenerationInProgress'));
 
     try {
-      const res = await fetch('/api/generate-content', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          type: 'DISCOURS_THEME',
-          input: themeCriteria || theme,
-          settings,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || getLocalizedText(settings, 'themeGenerationError'));
-      if (data.theme) {
-        setTheme(data.theme);
-        setThemeConfirmed(data.theme);
+      const result = await callGenerateContentApi(
+        'DISCOURS_THEME',
+        themeCriteria || theme,
+        'tout',
+        settings,
+        false,
+        undefined
+      );
+      const generatedTheme = (result?.theme || result?.text || '').trim();
+      if (generatedTheme) {
+        setTheme(generatedTheme);
+        setThemeConfirmed(generatedTheme);
       } else {
         setError(getLocalizedText(settings, 'noThemeFound'));
       }

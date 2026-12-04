@@ -26,8 +26,10 @@ const Settings = ({ settings, setSettings, deferredPrompt, handleInstallClick, s
         body: JSON.stringify({ colorName })
       });
       if (!res.ok) return null;
-      const data = await res.json();
-      return data.hex; // Apply directly without verification
+      const raw = await res.text();
+      if (raw.trim().toLowerCase().startsWith('<')) return null;
+      const data = JSON.parse(raw);
+      return data?.hex || null;
     } catch (e) {
       console.error(e);
     }
