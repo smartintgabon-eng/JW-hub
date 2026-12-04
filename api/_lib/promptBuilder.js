@@ -221,6 +221,81 @@ RÈGLES DE QUALITÉ :
 ${diagnostic}`;
 }
 
+function splitMinistryMainSections(mainProgram = '') {
+  const text = String(mainProgram || '').trim();
+  if (!text) {
+    return {
+      weekHeader: '',
+      joyauxOnly: '',
+      perlesOnly: '',
+      appliqueOnly: '',
+      vieChretienneOnly: '',
+      etudeBibliqueLine: '',
+    };
+  }
+
+  const joyauxIdx = text.search(/(?:^|\n)\s*(?:JOYAUX DE LA PAROLE DE DIEU|TREASURES FROM GOD[’']S WORD|TESOROS DE LA BIBLIA)\b/i);
+  const appliqueIdx = text.search(/(?:^|\n)\s*(?:APPLIQUE-TOI AU MINIST[ÈE]RE|APPLY YOURSELF TO THE FIELD MINISTRY|SEAMOS MEJORES MAESTROS)\b/i);
+  const vieIdx = text.search(/(?:^|\n)\s*(?:VIE CHR[ÉE]TIENNE|LIVING AS CHRISTIANS|NUESTRA VIDA CRISTIANA)\b/i);
+
+  const firstSectionIdx = [joyauxIdx, appliqueIdx, vieIdx].filter((i) => i >= 0).sort((a, b) => a - b)[0];
+  const weekHeader = (firstSectionIdx >= 0 ? text.slice(0, firstSectionIdx) : text.split('\n').slice(0, 6).join('\n'))
+    .trim()
+    .slice(0, 500);
+
+  let joyauxSlice = '';
+  if (joyauxIdx >= 0) {
+    const endIdx = [appliqueIdx, vieIdx].filter((i) => i > joyauxIdx).sort((a, b) => a - b)[0] ?? text.length;
+    joyauxSlice = text.slice(joyauxIdx, endIdx).trim();
+  }
+
+  let perlesSlice = '';
+  if (joyauxSlice) {
+    const perlesStart = joyauxSlice.search(/(?:^|\n)\s*(?:2\.\s*)?(?:Perles spirituelles|Spiritual Gems|Busquemos perlas escondidas)\b/i);
+    if (perlesStart >= 0) {
+      const afterPerles = joyauxSlice.slice(perlesStart);
+      const nextTalkIdx = afterPerles.search(/\n\s*3\.\s*(?:Lecture de la Bible|Bible Reading|Lectura de la Biblia)\b/i);
+      perlesSlice = (nextTalkIdx >= 0 ? afterPerles.slice(0, nextTalkIdx) : afterPerles).trim();
+    }
+  }
+
+  let appliqueSlice = '';
+  if (appliqueIdx >= 0) {
+    const endIdx = vieIdx > appliqueIdx ? vieIdx : text.length;
+    appliqueSlice = text.slice(appliqueIdx, endIdx).trim();
+  }
+
+  let vieSlice = '';
+  let vieWithoutBookStudy = '';
+  let etudeBibliqueLine = '';
+  if (vieIdx >= 0) {
+    vieSlice = text.slice(vieIdx).trim();
+    const bookStudyMatch = vieSlice.match(
+      /(?:^|\n)\s*(?:\d+\.\s*)?(?:[ÉE]tude biblique de l[’']assembl[ée]e|Congregation Bible Study|Estudio b[íi]blico de la congregaci[óo]n)[^\n]*(?:\n(?!\s*(?:Paroles de conclusion|Concluding Comments|Palabras de conclusi[óo]n|Cantique|Song|C[áa]ntico|\d+\.))[^\n]*)*/i
+    );
+    if (bookStudyMatch) {
+      etudeBibliqueLine = bookStudyMatch[0].trim();
+      vieWithoutBookStudy = vieSlice.replace(bookStudyMatch[0], '').replace(/\n{3,}/g, '\n\n').trim();
+    } else {
+      vieWithoutBookStudy = vieSlice;
+    }
+  }
+
+  const withHeader = (sectionBody, fallback = text) => {
+    if (!sectionBody) return fallback;
+    return weekHeader ? `${weekHeader}\n\n${sectionBody}` : sectionBody;
+  };
+
+  return {
+    weekHeader,
+    joyauxOnly: withHeader(joyauxSlice),
+    perlesOnly: withHeader(perlesSlice, withHeader(joyauxSlice)),
+    appliqueOnly: withHeader(appliqueSlice),
+    vieChretienneOnly: withHeader(vieWithoutBookStudy, withHeader(vieSlice)),
+    etudeBibliqueLine: withHeader(etudeBibliqueLine, ''),
+  };
+}
+
 export function partitionMinistryContext(scrapedBundle = null, sourceInput = '', compact = false) {
   const combined = String(scrapedBundle?.combinedText || '');
   const grounded = String(scrapedBundle?.groundedSummary || '');
@@ -232,7 +307,7 @@ export function partitionMinistryContext(scrapedBundle = null, sourceInput = '',
 
   if (pages.length > 0) {
     const primaryText = String(pages[0]?.text || '');
-    const subSplit = primaryText.split(/\n*(?=--- SOUS-ARTICLE \()/);
+    const subSplit = primaryText.split(/\n*(?=--- SOUS-ARTICLE(?:\s+\[[^\]]+\])?\s+\()/);
     mainProgram = (subSplit[0] || '').trim();
     for (let i = 1; i < subSplit.length; i++) {
       const blk = subSplit[i].trim();
@@ -244,12 +319,12 @@ export function partitionMinistryContext(scrapedBundle = null, sourceInput = '',
       if (p?.text) {
         extraPageBlocks.push({
           header: p.title || p.url || `Source ${pIdx + 1}`,
-          text: `### SOURCE SECONDAIRE : ${p.title || p.url} (${p.url})\n${p.text}`,
+          text: `=== SOURCE PRIORITAIRE (LIEN SECONDAIRE FOURNI PAR L'UTILISATEUR) : ${p.title || p.url} (${p.url}) ===\n${p.text}`,
         });
       }
     }
   } else if (combined) {
-    const subSplit = combined.split(/\n*(?=--- SOUS-ARTICLE \()/);
+    const subSplit = combined.split(/\n*(?=--- SOUS-ARTICLE(?:\s+\[[^\]]+\])?\s+\()/);
     mainProgram = (subSplit[0] || '').trim();
     for (let i = 1; i < subSplit.length; i++) {
       const blk = subSplit[i].trim();
@@ -262,14 +337,22 @@ export function partitionMinistryContext(scrapedBundle = null, sourceInput = '',
     mainProgram = String(sourceInput || '').trim();
   }
 
-  const mainBudget = compact ? 3000 : 8000;
-  const subBudget = compact ? 3600 : 28000;
+  const mainBudget = compact ? 3200 : 8500;
+  const subBudget = compact ? 4200 : 30000;
   const safeMain = mainProgram.substring(0, mainBudget);
+  const sections = splitMinistryMainSections(mainProgram);
 
-  const isJoyauxRef = (h = '') => /\b(it|w\d{2}|wp\d{2}|th)\b/i.test(h);
-  const isAppliqueRef = (h = '') => /\b(lmd|th)\b/i.test(h);
-  const isBookStudyRef = (h = '') =>
-    /\b(lfb|lff|bt|rr|cl|ypq|w\d{2}|wp\d{2})\b/i.test(h) || (!isAppliqueRef(h) && !/\bit\b/i.test(h));
+  // Strict non-overlapping classification so Joyaux Watchtower articles (w01, w24.01, w23.10) NEVER leak into Étude biblique de l'assemblée
+  const isBookStudyBlock = (h = '') =>
+    h.includes("[ÉTUDE BIBLIQUE DE L'ASSEMBLÉE]") ||
+    /\b(lfb|lff|bt|rr|cl|ypq)\b/i.test(h) ||
+    /([ée]tude biblique de l|congregation bible study|estudio b[íi]blico)/i.test(h);
+
+  const isPerlesBlock = (h = '') => !isBookStudyBlock(h) && /\b(it|w\d{2}|wp\d{2})\b/i.test(h);
+  const isJoyauxBlock = (h = '') => !isBookStudyBlock(h) && /\b(it|w\d{2}|wp\d{2}|th)\b/i.test(h);
+  const isAppliqueBlock = (h = '') => !isBookStudyBlock(h) && /\b(lmd|th)\b/i.test(h);
+  const isVieDiscussionBlock = (h = '') =>
+    !isBookStudyBlock(h) && !isJoyauxBlock(h) && !isAppliqueBlock(h);
 
   const joinWithinBudget = (blocks, budget) => {
     const joined = blocks.map((b) => b.text).join('\n\n');
@@ -277,24 +360,156 @@ export function partitionMinistryContext(scrapedBundle = null, sourceInput = '',
   };
 
   const joyauxSubs = joinWithinBudget(
-    allSubBlocks.filter((b) => isJoyauxRef(b.header)),
+    allSubBlocks.filter((b) => isJoyauxBlock(b.header)),
+    compact ? 2800 : 14000
+  );
+  const perlesSubs = joinWithinBudget(
+    allSubBlocks.filter((b) => isPerlesBlock(b.header)),
     compact ? 2800 : 14000
   );
   const appliqueSubs = joinWithinBudget(
-    allSubBlocks.filter((b) => isAppliqueRef(b.header)),
+    allSubBlocks.filter((b) => isAppliqueBlock(b.header)),
     compact ? 2800 : 16000
   );
-  const vieSubs = joinWithinBudget(
-    [...allSubBlocks.filter((b) => isBookStudyRef(b.header)), ...extraPageBlocks],
+  const vieDiscussionSubs = joinWithinBudget(
+    allSubBlocks.filter((b) => isVieDiscussionBlock(b.header)),
+    compact ? 2200 : 10000
+  );
+  // When the user explicitly provides secondary link(s), use ONLY those for the Book Study so no auto-extracted chapter competes with them
+  const selectedBookStudyBlocks =
+    extraPageBlocks.length > 0 ? extraPageBlocks : allSubBlocks.filter((b) => isBookStudyBlock(b.header));
+  const bookStudySubs = joinWithinBudget(selectedBookStudyBlocks, subBudget);
+  const vieAllSubs = joinWithinBudget(
+    [...selectedBookStudyBlocks, ...allSubBlocks.filter((b) => isVieDiscussionBlock(b.header))],
     subBudget
   );
 
   return {
     mainProgram: safeMain,
-    joyauxContext: [safeMain, joyauxSubs].filter(Boolean).join('\n\n'),
-    appliqueContext: [safeMain, appliqueSubs].filter(Boolean).join('\n\n'),
-    vieContext: [safeMain, vieSubs].filter(Boolean).join('\n\n'),
+    // Full-week section contexts (for part === 'tout')
+    joyauxContext: [sections.joyauxOnly.substring(0, mainBudget), joyauxSubs].filter(Boolean).join('\n\n'),
+    appliqueContext: [sections.appliqueOnly.substring(0, mainBudget), appliqueSubs].filter(Boolean).join('\n\n'),
+    vieContext: [sections.weekHeader, sections.vieChretienneOnly.substring(0, mainBudget), vieAllSubs].filter(Boolean).join('\n\n'),
+    // Strictly isolated single-section contexts (for single-section buttons)
+    joyauxOnlyContext: [sections.joyauxOnly.substring(0, mainBudget), joyauxSubs].filter(Boolean).join('\n\n'),
+    perlesOnlyContext: [sections.perlesOnly.substring(0, mainBudget), perlesSubs].filter(Boolean).join('\n\n'),
+    appliqueOnlyContext: [sections.appliqueOnly.substring(0, mainBudget), appliqueSubs].filter(Boolean).join('\n\n'),
+    vieOnlyContext: [sections.vieChretienneOnly.substring(0, mainBudget), vieDiscussionSubs].filter(Boolean).join('\n\n'),
+    etudeBibliqueOnlyContext: [
+      extraPageBlocks.length > 0 ? sections.weekHeader : sections.etudeBibliqueLine || sections.weekHeader,
+      bookStudySubs,
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
   };
+}
+
+export function buildMinistrySinglePartPrompt({
+  part,
+  themeTitle,
+  today,
+  lang = 'fr',
+  userPreferences = '',
+  sourceInput = '',
+  scrapedBundle = null,
+  contentInclusionBlock = '',
+  diagnostic = 'Diagnostic : [Lien Direct + Scraping WOL]',
+  compact = false,
+}) {
+  const siteCfg = getSiteConfig(lang);
+  const ctx = partitionMinistryContext(scrapedBundle, sourceInput, compact);
+  const urlList = scrapedBundle?.urls?.length > 0 ? scrapedBundle.urls : [siteCfg.wolHome];
+
+  const fourPillarFormat = `Format OBLIGATOIRE pour CHAQUE question, perle ou point clé :
+- **Réponse détaillée & Explication des versets :** [Réponse complète expliquant en détail les versets bibliques et références associés.]
+o **Réponses (Informations Clés) :**
+  - *[Réponse doctrinale directe tirée des sources, INTÉGRALEMENT EN ITALIQUE avec les **mots-clés importants en gras**.]*
+o **Commentaires :**
+  - [Commentaire oral naturel et fluide prêt à être donné à main levée.]
+o **Applications :**
+  - [Application concrète et personnelle au quotidien.]`;
+
+  let sectionTitle = '';
+  let sectionScopeRules = '';
+  let sectionContext = '';
+
+  if (part === 'joyaux_parole_dieu') {
+    sectionTitle = 'Joyaux de la Parole de Dieu';
+    sectionContext = ctx.joyauxOnlyContext || ctx.mainProgram;
+    sectionScopeRules = `VERROUILLAGE STRICT — SECTION UNIQUE : "JOYAUX DE LA PAROLE DE DIEU"
+- INTERDICTION FORMELLE de rédiger, résumer ou mentionner : "Applique-toi au ministère", "Vie chrétienne" ou "Étude biblique de l'assemblée". Ne rédige PAS un Sommaire de toute la semaine.
+- TRAITE EXCLUSIVEMENT les points 1, 2 et 3 de JOYAUX DE LA PAROLE DE DIEU :
+  1. **1. Discours d'introduction (10 min)** : Rédige un **script complet, chaleureux et fidèle** développant CHAQUE sous-point avec ses versets bibliques et références (\`w\`) scrappées ci-dessous.
+  2. **2. Perles spirituelles (10 min)** : Traite **TOUTES les questions** avec références (\`it\`/\`w\`) + la question ouverte sur la lecture hebdomadaire avec **4 perles spirituelles distinctes et approfondies** tirées des chapitres de la semaine. Applique le format complet à 4 niveaux pour chaque question et perle.
+  3. **3. Lecture de la Bible (4 min)** : Indique le passage exact et développe les conseils pratiques issus de la leçon \`th\` scrappée.`;
+  } else if (part === 'perles_spirituelles') {
+    sectionTitle = 'Perles spirituelles';
+    sectionContext = ctx.perlesOnlyContext || ctx.joyauxOnlyContext || ctx.mainProgram;
+    sectionScopeRules = `VERROUILLAGE STRICT — SECTION UNIQUE : "2. PERLES SPIRITUELLES"
+- INTERDICTION FORMELLE de rédiger le discours de 10 min (point 1), la Lecture de la Bible (point 3), "Applique-toi au ministère", "Vie chrétienne" ou "Étude biblique de l'assemblée".
+- TRAITE EXCLUSIVEMENT "2. Perles spirituelles" :
+  - **A. Question(s) avec verset et référence précise** (ex: \`it\` / \`w\`) : Reprends l'intitulé exact de chaque question posée et réponds-y intégralement en exploitant la référence scrappée.
+  - **B. Question ouverte sur la lecture biblique de la semaine** (*"Quelles perles spirituelles avez-vous tirées de la lecture de la Bible de cette semaine ?"*) : Propose **5 perles spirituelles distinctes, riches et bien sourcées** tirées des chapitres de la lecture de la semaine.
+  - ${fourPillarFormat}`;
+  } else if (part === 'applique_ministere') {
+    sectionTitle = 'Applique-toi au ministère';
+    sectionContext = ctx.appliqueOnlyContext || ctx.mainProgram;
+    sectionScopeRules = `VERROUILLAGE STRICT — SECTION UNIQUE : "APPLIQUE-TOI AU MINISTÈRE"
+- INTERDICTION FORMELLE de rédiger ou mentionner "Joyaux de la Parole de Dieu", "Perles spirituelles", "Vie chrétienne" ou "Étude biblique de l'assemblée".
+- TRAITE EXCLUSIVEMENT TOUS LES EXPOSÉS NUMÉROTÉS sous **APPLIQUE-TOI AU MINISTÈRE** (ex: 4, 5, 6, 7...) individuellement, sans en sauter ni en fusionner aucun :
+  - Pour CHAQUE exposé, crée une sous-section \`### [Numéro]. [Titre exact] ([Durée])\` avec :
+    1. **Cadre & Objectif de la leçon** (en intégrant la leçon/idée \`lmd\` ou \`th\` scrappée).
+    2. **Dialogue Complet Prêt à l'Oral** (Proclamateur / Interlocuteur, naturel, avec verset lu et expliqué simplement) **OU Discours Complet** s'il s'agit d'un discours d'élève.
+    3. ${fourPillarFormat}`;
+  } else if (part === 'vie_chretienne') {
+    sectionTitle = 'Vie chrétienne';
+    sectionContext = ctx.vieOnlyContext || ctx.mainProgram;
+    sectionScopeRules = `VERROUILLAGE STRICT — SECTION UNIQUE : "VIE CHRÉTIENNE" (Discussions / Vidéos / Besoins de l'assemblée)
+- INTERDICTION FORMELLE de rédiger ou mentionner "Joyaux de la Parole de Dieu", "Perles spirituelles", "Applique-toi au ministère" ou "Étude biblique de l'assemblée" (sauf si l'utilisateur a uniquement saisi un article sans autre partie).
+- TRAITE EXCLUSIVEMENT les parties de **VIE CHRÉTIENNE** (hors étude biblique de l'assemblée) : présente le thème, le contexte vidéo/article avec un ton chaleureux d'orateur, et réponds séparément à **CHAQUE question** posée dans cette partie selon :
+  - ${fourPillarFormat}`;
+  } else {
+    sectionTitle = "Étude biblique de l'assemblée";
+    sectionContext = ctx.etudeBibliqueOnlyContext || ctx.mainProgram;
+    sectionScopeRules = `VERROUILLAGE STRICT — SECTION UNIQUE : "ÉTUDE BIBLIQUE DE L'ASSEMBLÉE"
+- INTERDICTION FORMELLE de traiter "Joyaux de la Parole de Dieu", "Perles spirituelles", "Applique-toi au ministère" ou les autres discussions de "Vie chrétienne", et ne la confonds JAMAIS avec un article Tour de Garde cité dans Joyaux (\`w01\`, \`w24\`, \`w23\`...).
+- PRIORITÉ ABSOLUE DES SOURCES : Si une \`=== SOURCE PRIORITAIRE (LIEN SECONDAIRE FOURNI PAR L'UTILISATEUR) ===\` figure ci-dessous, appuie-toi EN PRIORITÉ ABSOLUE sur elle ; sinon appuie-toi sur le sous-article \`[ÉTUDE BIBLIQUE DE L'ASSEMBLÉE]\` (\`lfb\`, \`bt\`, \`lff\`, etc.).
+- TRAITE EXCLUSIVEMENT cette Étude biblique de l'assemblée :
+  1. Développe **TOUTES les histoires, chapitres ou sections** demandés dans l'ordre exact (ex: Histoire 58 ET Histoire 59), sans jamais abréger la fin.
+  2. Repère **ABSOLUMENT TOUTES les questions** figurant dans l'article source (*Questions :*, *Question de réflexion*, *Pour aller plus loin*, *Tire des leçons*, etc.) et réponds individuellement à CHACUNE :
+     ${fourPillarFormat}
+  3. Termine par une section dédiée **## 5 Leçons Pratiques Clés à Retenir** numérotées de 1 à 5.`;
+  }
+
+  return `Tu es un assistant expert pour la préparation de la réunion "Vie Chrétienne et Ministère" des Témoins de Jéhovah.
+
+PARAMÈTRES UTILISATEUR :
+- Mode ciblé : Section unique "${sectionTitle}" (Ne traite AUCUNE autre section du cahier)
+- Langue : ${lang} | Date : ${today} | Semaine / Thème : "${themeTitle}"
+- Préférences utilisateur : ${userPreferences || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.'}
+- Saisie : "${sourceInput}"
+- URLs ciblées :
+${urlList.map((u) => `- ${u}`).join('\n')}
+
+${sectionScopeRules}
+
+CONTENU SOURCE STRICTEMENT ISOLÉ POUR CETTE SECTION :
+"""
+${sectionContext}
+"""
+
+ACCOMPAGNEMENTS & MÉDIAS DEMANDÉS :
+${contentInclusionBlock || '- Inclure les versets bibliques clés.'}
+
+FORMAT DE SORTIE OBLIGATOIRE (MARKDOWN GFM STRICT, ZÉRO BALISE HTML) :
+1. Titre H1 : \`# ${sectionTitle} — ${themeTitle}\` suivi sur la ligne suivante de \`*${today}*\`.
+2. \`> **Fiche Express — ${sectionTitle}**\` (Thème de cette partie, Verset clé, Idée maîtresse).
+3. Développement intégral et exclusif de la section **${sectionTitle}** uniquement.
+4. Accompagnements demandés (images/vidéos réelles si extraites).
+5. \`## Sources\` (URLs réelles utilisées) et termine exactement par :
+${diagnostic}
+
+RÈGLES DE QUALITÉ : Zéro métadiscours introductif, zéro hallucination, et n'inclus JAMAIS d'autres sections du cahier.`;
 }
 
 export function buildMinistrySectionPrompts({
@@ -405,7 +620,8 @@ EXIGENCES IMPÉRATIVES — ZÉRO RÉPONSE PARTIELLE, ZÉRO QUESTION OMISE :
 1. **Discussions / Vidéos / Besoins de l'assemblée** (ex: partie 7) :
    - Présente le thème, le contexte vidéo/article avec un ton chaleureux d'orateur, et réponds séparément à **CHAQUE question** posée dans cette partie selon le format ci-dessous.
 2. **Étude biblique de l'assemblée (COUVERTURE 100 % INTÉGRALE DU SOUS-LIEN)** :
-   - Inspecte tout le texte des sous-articles (\`lfb\`, \`bt\`, \`lff\`, ou autre publication liée ci-dessous).
+   - Si une \`=== SOURCE PRIORITAIRE (LIEN SECONDAIRE FOURNI PAR L'UTILISATEUR) ===\` est présente ci-dessous, utilise-la EN PRIORITÉ ABSOLUE pour l'Étude biblique de l'assemblée sans jamais la confondre avec un autre article.
+   - Sinon, inspecte tout le texte du sous-article \`[ÉTUDE BIBLIQUE DE L'ASSEMBLÉE]\` (\`lfb\`, \`bt\`, \`lff\`, etc.).
    - Si le sous-lien couvre **plusieurs histoires, chapitres ou sections** (ex: Histoire 58 ET Histoire 59), traite-les **TOUTES séparément dans l'ordre**, sans jamais abréger la fin.
    - Repère **ABSOLUMENT TOUTES les questions** figurant dans le sous-article — même lorsqu'elles sont nombreuses (*Questions :*, *Question de réflexion*, *Pour aller plus loin* 1, 2, 3, 4..., *Tire des leçons*, *Élargis ta réflexion*, etc.) — et réponds à **CHACUNE individuellement** sans en regrouper ni en omettre aucune !
    - ${fourPillarFormat}
@@ -416,6 +632,201 @@ ${ctx.vieContext}
 """`;
   };
 
+  const footerMarkdown = buildStudyFooterMarkdown({
+    scrapedBundle,
+    contentInclusionBlock,
+    urlList,
+    conclusionText:
+      "Mets en pratique les perles bibliques de la lecture, applique avec naturel les idées du ministère, et médite sur les leçons de l'étude biblique de l'assemblée.",
+    diagnostic,
+  });
+
+  return {
+    makeHeaderPrompt,
+    makeJoyauxPrompt,
+    makeAppliquePrompt,
+    makeViePrompt,
+    footerMarkdown,
+  };
+}
+
+export function extractWatchtowerBlocks(rawText = '') {
+  const clean = String(rawText || '').trim();
+  if (!clean) return null;
+
+  // Separate optional trailing review section ("QUE RÉPONDRAIS-TU ?", "COMMENT POUVONS-NOUS...", "HOW WOULD YOU ANSWER ?")
+  const reviewMatch = clean.match(
+    /(?:^|\n)\s*(?:QUE R[ÉE]PONDRAIS-TU|COMMENT R[ÉE]PONDRAIS-TU|COMMENT POUVONS-NOUS[^\n]*:|HOW WOULD YOU ANSWER|HOW CAN WE[^\n]*:|¿?QU[ÉE]\s+RESPONDER[ÍI]A|¿?C[ÓO]MO PODEMOS[^\n]*:)/im
+  );
+  const reviewStartIdx = reviewMatch ? reviewMatch.index : -1;
+  const bodyPart = reviewStartIdx >= 0 ? clean.slice(0, reviewStartIdx).trim() : clean;
+  const reviewSection = reviewStartIdx >= 0 ? clean.slice(reviewStartIdx).trim() : '';
+
+  const collectSequentialAnchors = (regex) => {
+    const found = [];
+    let lastFirstNum = 0;
+    let m;
+    while ((m = regex.exec(bodyPart)) !== null) {
+      const label = m[1].replace(/\s+/g, '');
+      const firstNum = parseInt(label.split(/[-–,]/)[0], 10);
+      if (Number.isNaN(firstNum) || firstNum < 1 || firstNum > 35) continue;
+      if (firstNum < lastFirstNum && lastFirstNum > 0) continue;
+      if (firstNum - lastFirstNum > 8 && lastFirstNum > 0) continue;
+      // Compute line start index
+      const lineStart = m[0].startsWith('\n') ? m.index + 1 : m.index;
+      found.push({ index: lineStart, label, firstNum });
+      lastFirstNum = firstNum;
+    }
+    return found;
+  };
+
+  // Prefer numbered questions (e.g. "1. ...", "3-4. ..."); fall back to numbered paragraphs ("1 Text...")
+  let anchors = collectSequentialAnchors(/(?:^|\n)[ \t]*(\d{1,2}(?:\s*[-–,]\s*\d{1,2})?)\.\s+[^\n]{4,}/g);
+  if (anchors.length < 7) {
+    const paraAnchors = collectSequentialAnchors(/(?:^|\n)[ \t]*(\d{1,2})\s+(?=[A-ZÀ-Ÿ«“"'[(])/g);
+    if (paraAnchors.length > anchors.length) {
+      anchors = paraAnchors;
+    }
+  }
+
+  if (anchors.length < 8) {
+    return null;
+  }
+
+  const introText = bodyPart.slice(0, anchors[0].index).trim();
+  const blocksPerChunk = 6;
+  const chunks = [];
+
+  for (let i = 0; i < anchors.length; i += blocksPerChunk) {
+    const startIdx = anchors[i].index;
+    const endIdx = i + blocksPerChunk < anchors.length ? anchors[i + blocksPerChunk].index : bodyPart.length;
+    const lastAnchor = anchors[Math.min(i + blocksPerChunk - 1, anchors.length - 1)];
+    const rangeLabel = `Questions / Paragraphes ${anchors[i].label} à ${lastAnchor.label}`;
+    chunks.push({
+      label: rangeLabel,
+      startLabel: anchors[i].label,
+      endLabel: lastAnchor.label,
+      text: bodyPart.slice(startIdx, endIdx).trim(),
+      isLast: i + blocksPerChunk >= anchors.length,
+    });
+  }
+
+  return {
+    introText,
+    chunks,
+    reviewSection,
+    totalBlocks: anchors.length,
+  };
+}
+
+export function buildWatchtowerChunkPrompts({
+  themeTitle,
+  today,
+  lang = 'fr',
+  userPreferences = '',
+  scrapedBundle = null,
+  blocks,
+  contentInclusionBlock = '',
+  diagnostic = 'Diagnostic : [Lien Direct + Scraping WOL]',
+}) {
+  const siteCfg = getSiteConfig(lang);
+  const urlList = scrapedBundle?.urls?.length > 0 ? scrapedBundle.urls : [siteCfg.wolHome];
+  const baseHeader = `Tu es un assistant expert pour l'étude approfondie de *La Tour de Garde* des Témoins de Jéhovah.
+- Langue : ${lang} | Date du jour : ${today} | Article : "${themeTitle}"
+- Préférences utilisateur : ${userPreferences || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.'}
+- RÈGLES STRICTES : Markdown GFM uniquement (ZÉRO balise HTML), zéro métadiscours introductif, aucune hallucination.`;
+
+  const introSafe = (compact) => String(blocks?.introText || '').substring(0, compact ? 900 : 2000);
+  const allLabelsSummary = blocks.chunks.map((c) => c.label).join(' | ');
+
+  const makeHeaderPrompt = (compact = false) => `${baseHeader}
+
+MISSION UNIQUE : Rédige UNIQUEMENT l'en-tête récapitulatif de cet article de La Tour de Garde (NE réponds pas encore aux questions numérotées individuelles).
+Génère exactement ces 4 blocs :
+# ${themeTitle}
+*${today}*
+
+## Sommaire
+(Liste des grands sous-titres et des blocs de questions couverts : ${allLabelsSummary}${blocks.reviewSection ? ' | Révision : Que répondrais-tu ?' : ''}.)
+
+> **Fiche Express**
+> - **Thème Principal :** [thème central exact de l'article]
+> - **Verset Clé :** [verset thème exact]
+> - **Idée Maîtresse :** [leçon centrale de l'article]
+
+## Tableau Synthétique
+| Questions / Section | Verset Clé | Idée Directrice |
+| :--- | :--- | :--- |
+(Résume les grandes parties de l'article.)
+
+INTRODUCTION & APERÇU DE L'ARTICLE :
+"""
+${introSafe(compact)}
+${blocks.chunks.map((c) => `[${c.label}]\n${c.text.substring(0, compact ? 260 : 500)}`).join('\n\n')}
+"""`;
+
+  const chunkPromptFactories = blocks.chunks.map((chunk) => ({
+    label: chunk.label,
+    makePrompt: (compact = false) => {
+      const chunkText = compact ? chunk.text.substring(0, 4200) : chunk.text;
+      const reviewBlock =
+        chunk.isLast && blocks.reviewSection
+          ? `\n\nENCADRÉ FINAL DE RÉVISION À TRAITER EN FIN DE BLOC :\n"""\n${blocks.reviewSection.substring(0, compact ? 1500 : 3500)}\n"""`
+          : '';
+      const reviewInstruction = chunk.isLast
+        ? `\n- **FIN D'ARTICLE OBLIGATOIRE** : Si un encadré de révision final figure en fin d'article (ex: « Que répondrais-tu ? », « Comment pouvons-nous... », puces « Ta réponse » finales), rédige \`## Que répondrais-tu ? / Révision finale\` juste après la dernière question et réponds individuellement à CHAQUE point selon le même Modèle à 3 Piliers.`
+        : '';
+
+      return `${baseHeader}
+
+MISSION UNIQUE : Traite EXCLUSIVEMENT les paragraphes et questions de CE BLOC : **${chunk.label}**.
+NE rédige PAS l'en-tête H1, ni le Sommaire, ni le Tableau Synthétique, ni les autres blocs de questions, ni la liste finale des Sources.
+
+EXIGENCES IMPÉRATIVES — COUVERTURE 100 % INTÉGRALE DE CE BLOC :
+- Repère et traite **ABSOLUMENT CHAQUE question numérotée** présente dans ce bloc dans son ordre exact (ex: 1., 2., 3-4....), sans jamais en fusionner ni en omettre aucune !
+- Pour CHAQUE question sans exception, utilise un sous-titre clair \`### Question [numéro exact] : [intitulé]\` suivi du Modèle à 3 Piliers exact avec le marqueur \`o\` :
+  o **Réponses (Informations Clés) :**
+    - *[Réponse doctrinale exacte tirée directement des paragraphes ci-dessous, INTÉGRALEMENT EN ITALIQUE avec les **mots-clés importants en gras**.]*
+  o **Commentaires :**
+    - [Explication orale naturelle et fluide prête à être donnée à main levée.]
+  o **Applications :**
+    - [Application concrète et personnelle au quotidien.]${reviewInstruction}
+
+CONTEXTE INTRODUCTIF DE L'ARTICLE :
+"""
+${introSafe(true)}
+"""
+
+TEXTE INTÉGRAL DE CE BLOC (${chunk.label}) :
+"""
+${chunkText}
+"""${reviewBlock}`;
+    },
+  }));
+
+  const footerMarkdown = buildStudyFooterMarkdown({
+    scrapedBundle,
+    contentInclusionBlock,
+    urlList,
+    conclusionText:
+      "Médite sur chaque paragraphe et mets en pratique dès cette semaine les applications personnelles de cette étude de La Tour de Garde.",
+    diagnostic,
+  });
+
+  return {
+    makeHeaderPrompt,
+    chunkPromptFactories,
+    footerMarkdown,
+  };
+}
+
+function buildStudyFooterMarkdown({
+  scrapedBundle,
+  contentInclusionBlock,
+  urlList,
+  conclusionText,
+  diagnostic,
+}) {
   const mediaSection = contentInclusionBlock
     ? `## Accompagnements & Médias Officiels\n\n${
         scrapedBundle?.images?.length > 0 && !compactOnlyFlag(contentInclusionBlock)
@@ -439,25 +850,18 @@ ${ctx.vieContext}
       }`
     : '';
 
-  const footerMarkdown = `${mediaSection}> **Fiche Pratique & Conclusion**
-> - **À retenir cette semaine :** Mets en pratique les perles bibliques de la lecture, applique avec naturel les idées du ministère, et médite sur les leçons de l'étude biblique de l'assemblée.
+  return `${mediaSection}> **Fiche Pratique & Conclusion**
+> - **À retenir :** ${conclusionText}
 
 ## Sources
 ${urlList.map((u) => `- ${u}`).join('\n')}
 
 ${diagnostic}`;
-
-  return {
-    makeHeaderPrompt,
-    makeJoyauxPrompt,
-    makeAppliquePrompt,
-    makeViePrompt,
-    footerMarkdown,
-  };
 }
 
 function compactOnlyFlag(text = '') {
   return !String(text).includes('Images & Analyse');
 }
+
 
 

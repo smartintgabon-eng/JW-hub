@@ -193,7 +193,7 @@ export default async function handler(req, res) {
 
     // --- CONFIRM MODE (MAX 1 GEMINI CALL + SHARED CACHE FOR GENERATION) ---
     if (confirmMode) {
-      const previewCacheKey = `preview:v5:${String(questionOrSubject).trim().toLowerCase()}:${userLanguage}`;
+      const previewCacheKey = `preview:v6:${String(questionOrSubject).trim().toLowerCase()}:${userLanguage}`;
       const cachedPreview = await getCachedValue(previewCacheKey);
       if (cachedPreview) {
         return res.json(cachedPreview);
@@ -425,7 +425,7 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       const allFoundUrls = [...new Set([...directUrls, ...parsed.extractedUrls, ...chunkUrls])].slice(0, 5);
       if (cleanQuery && (allFoundUrls.length > 0 || parsed.contexte)) {
         await setCachedValue(
-          `jwsearch:v5:${cleanQuery.toLowerCase()}:${userLanguage}:6`,
+          `jwsearch:v6:${cleanQuery.toLowerCase()}:${userLanguage}:any:6`,
           { urls: allFoundUrls, groundedSummary: parsed.contexte },
           86400 * 7
         );

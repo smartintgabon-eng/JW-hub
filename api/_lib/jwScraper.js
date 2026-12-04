@@ -323,6 +323,16 @@ export function parseJwOrgUrlMetadata(urlStr = '', lang = 'fr') {
       pub = 'wp';
     } else if (normPath.includes('vivez-pour-toujours') || normPath.includes('enjoy-life-forever') || normPath.includes('disfrute-de-la-vida')) {
       pub = 'lff';
+    } else if (normPath.includes('histoires-de-la-bible') || normPath.includes('bible-stories') || normPath.includes('historias-de-la-biblia') || /\blfb\b/.test(normPath)) {
+      pub = 'lfb';
+    } else if (normPath.includes('rendre-temoignage') || normPath.includes('bearing-witness') || normPath.includes('testimonio-cabal') || /\bbt\b/.test(normPath)) {
+      pub = 'bt';
+    } else if (normPath.includes('culte-pur') || normPath.includes('pure-worship') || normPath.includes('adoracion-pura') || /\brr\b/.test(normPath)) {
+      pub = 'rr';
+    } else if (normPath.includes('approchez-vous-de-jehovah') || normPath.includes('draw-close-to-jehovah') || normPath.includes('acerquemonos-a-jehova') || /\bcl\b/.test(normPath)) {
+      pub = 'cl';
+    } else if (normPath.includes('/livres/') || normPath.includes('/books/') || normPath.includes('/libros/')) {
+      pub = 'book';
     }
 
     const yearMatch = normPath.match(/\b(20\d{2})\b/);
@@ -343,14 +353,18 @@ export function parseJwOrgUrlMetadata(urlStr = '', lang = 'fr') {
 
     // Identify article slug vs issue slug
     const contentSegments = segments.filter(
-      (s) => !/^(fr|en|es|bibliotheque|library|biblioteca|revues|magazines|livres|books|cahier-vie-et-ministere|jw-meeting-workbook|guia-actividades-reunion-testigos)$/i.test(s)
+      (s) => !/^(fr|en|es|bibliotheque|library|biblioteca|revues|magazines|livres|books|libros|cahier-vie-et-ministere|jw-meeting-workbook|guia-actividades-reunion-testigos)$/i.test(s)
     );
     const issueSegmentIdx = contentSegments.findIndex((s) =>
-      /(tour-de-garde|watchtower|atalaya|-mwb\b|vivez-pour-toujours|enjoy-life)/i.test(normalizeAscii(s))
+      /(tour-de-garde|watchtower|atalaya|-mwb\b|vivez-pour-toujours|enjoy-life|histoires-de-la-bible|bible-stories|rendre-temoignage|bearing-witness|culte-pur|pure-worship|approchez-vous-de-jehovah|draw-close)/i.test(normalizeAscii(s))
     );
+    const tailSegments =
+      issueSegmentIdx >= 0 && contentSegments.length > issueSegmentIdx + 1
+        ? contentSegments.slice(issueSegmentIdx + 1)
+        : [];
     const articleSlug =
-      issueSegmentIdx >= 0 && contentSegments[issueSegmentIdx + 1]
-        ? decodeURIComponent(contentSegments[issueSegmentIdx + 1])
+      tailSegments.length > 0
+        ? decodeURIComponent(tailSegments[tailSegments.length - 1])
         : contentSegments.length > 1
           ? decodeURIComponent(contentSegments[contentSegments.length - 1])
           : '';
@@ -369,6 +383,16 @@ export function parseJwOrgUrlMetadata(urlStr = '', lang = 'fr') {
       fallbackLabel = `Cahier Vie et Ministère${dateStr ? ` — ${dateStr}` : ''}`;
     } else if (pub === 'lff') {
       fallbackLabel = 'Livre « Vivez pour toujours ! »';
+    } else if (pub === 'lfb') {
+      fallbackLabel = 'Livre « Histoires de la Bible » (lfb)';
+    } else if (pub === 'bt') {
+      fallbackLabel = 'Livre « Rendre pleinement témoignage » (bt)';
+    } else if (pub === 'rr') {
+      fallbackLabel = 'Livre « Le culte pur » (rr)';
+    } else if (pub === 'cl') {
+      fallbackLabel = 'Livre « Approchez-vous de Jéhovah » (cl)';
+    } else if (pub === 'book') {
+      fallbackLabel = 'Publication biblique JW.ORG';
     }
 
     return {
@@ -391,10 +415,10 @@ export function parseJwOrgUrlMetadata(urlStr = '', lang = 'fr') {
  */
 export async function resolvePubMediaForUrl(urlStr = '', lang = 'fr') {
   const meta = parseJwOrgUrlMetadata(urlStr, lang);
-  if (!meta.pub) return null;
+  if (!meta.pub || meta.pub === 'book') return null;
 
   const { mediatorLang } = getSiteConfig(lang);
-  const cacheKey = `pubmedia:v2:${meta.pub}:${meta.issue || 'all'}:${mediatorLang}`;
+  const cacheKey = `pubmedia:v3:${meta.pub}:${meta.issue || 'all'}:${mediatorLang}`;
   let pubData = await getCachedValue(cacheKey);
 
   if (!pubData) {
@@ -740,21 +764,25 @@ function classifySubLinkPriority(href = '', linkText = '', surroundingText = '')
   const normLink = normalizeAscii(linkText);
   const normCtx = normalizeAscii(surroundingText);
   // Deprioritize songs so they never displace study references or book study stories
-  if (/^(cantique|song|cantico)\b/.test(normLink)) return 5;
-  // Top priority: Congregation Bible Study (lfb, bt, lff, rr, cl)
-  if (
-    /\b(lfb|lff|bt|rr|cl|ypq)\b/.test(normLink) ||
-    normCtx.includes('etude biblique') ||
+  if (/^(cantique|song|cantico)\b/.test(normLink)) {
+    return { priority: 5, isBookStudy: false };
+  }
+  // Top priority: Congregation Bible Study ONLY on its exact line/bullet or explicit book codes (never Watchtower w/wp!)
+  const hasBookCode = /\b(lfb|lff|bt|rr|cl|ypq)\b/.test(normLink);
+  const hasBookStudyHeading =
+    normCtx.includes('etude biblique de l') ||
     normCtx.includes('congregation bible study') ||
-    normCtx.includes('estudio biblico')
-  ) {
-    return 100;
+    normCtx.includes('estudio biblico');
+  const isWatchtowerCitation = /\b(w\d{2}|wp\d{2})\b/.test(normLink);
+
+  if (hasBookCode || (hasBookStudyHeading && !isWatchtowerCitation)) {
+    return { priority: 100, isBookStudy: true };
   }
   // High priority: Spiritual Gems & Ministry references (it, w, wp, lmd, th)
   if (/\b(it|lmd|th|w\d{2}|wp\d{2})\b/.test(normLink) || href.includes('/wol/pc/')) {
-    return 85;
+    return { priority: 85, isBookStudy: false };
   }
-  return 40;
+  return { priority: 40, isBookStudy: false };
 }
 
 export async function scrapeSingleUrl(
@@ -762,8 +790,8 @@ export async function scrapeSingleUrl(
   { deepScraping = false, skipSubLinks = false, prioritizeStudySubLinks = false, lang = 'fr' } = {}
 ) {
   const cleanUrl = url.trim();
-  const modeTag = prioritizeStudySubLinks ? 'study' : deepScraping ? 'deep' : skipSubLinks ? 'fast' : 'std';
-  const cacheKey = `scrape:v8:${cleanUrl}:${modeTag}`;
+  const modeTag = `${prioritizeStudySubLinks ? 'study' : deepScraping ? 'deep' : 'std'}:${skipSubLinks ? 'nosub' : 'withsub'}`;
+  const cacheKey = `scrape:v9:${cleanUrl}:${modeTag}`;
   const cached = await getCachedValue(cacheKey);
   if (cached) return cached;
 
@@ -946,11 +974,13 @@ export async function scrapeSingleUrl(
           if (linkText.length > 3) {
             result.relatedArticles.push({ title: linkText, url: href });
           }
-          const surroundingText = $a.closest('p, div, li').text().replace(/\s+/g, ' ').trim();
+          const surroundingText = $a.closest('p, li').text().replace(/\s+/g, ' ').trim();
+          const subMeta = classifySubLinkPriority(href, linkText, surroundingText);
           subLinks.push({
             url: href,
             text: linkText,
-            priority: classifySubLinkPriority(href, linkText, surroundingText),
+            priority: subMeta.priority,
+            isBookStudy: subMeta.isBookStudy,
           });
         }
       }
@@ -1027,8 +1057,10 @@ export async function scrapeSingleUrl(
             let subHtml = typeof subRes.data === 'string' ? subRes.data : '';
             if (isWafOrEmptyHtml(subRes.status, subHtml)) {
               // If sub-link pointed to jw.org WAF and has meaningful label, try resolving it on WOL HTTP 200
-              if (subUrl.includes('jw.org') && subEntry.text && subEntry.priority >= 80) {
-                const wolMatches = await tryDirectHttpSiteSearch(subEntry.text, lang, 1);
+              if (subUrl.includes('jw.org') && (subEntry.text || subEntry.isBookStudy) && subEntry.priority >= 80) {
+                const subExpectedPub = subEntry.isBookStudy ? 'book' : '';
+                const subQuery = subEntry.text || extractKeywordsFromUrl(subUrl);
+                const wolMatches = await tryDirectHttpSiteSearch(subQuery, lang, 1, { expectedPub: subExpectedPub });
                 if (wolMatches[0]) {
                   subRes = await scraperAxios.get(wolMatches[0], {
                     headers: BROWSER_HEADERS,
@@ -1098,7 +1130,8 @@ export async function scrapeSingleUrl(
             if (!sText) return '';
             const perSubLimit = subEntry.priority >= 95 ? 22000 : 4500;
             const labelTitle = subEntry.text || cleanArticleTitle($sub('title').text().trim());
-            return `\n\n--- SOUS-ARTICLE (${labelTitle}) [${subUrl}] ---\n${sText.substring(0, perSubLimit)}`;
+            const subTag = subEntry.isBookStudy ? ' [ÉTUDE BIBLIQUE DE L\'ASSEMBLÉE]' : '';
+            return `\n\n--- SOUS-ARTICLE${subTag} (${labelTitle}) [${subUrl}] ---\n${sText.substring(0, perSubLimit)}`;
           } catch {
             return '';
           }
@@ -1122,6 +1155,10 @@ export async function scrapeSingleUrl(
   }
 }
 
+function isBookPublication(pub = '') {
+  return ['lfb', 'lff', 'bt', 'rr', 'cl', 'ypq', 'book'].includes(pub);
+}
+
 function extractKeywordsFromUrl(urlStr = '') {
   try {
     const parsed = new URL(urlStr);
@@ -1130,10 +1167,13 @@ function extractKeywordsFromUrl(urlStr = '') {
       .filter(Boolean)
       .filter(
         (s) =>
-          !/^(fr|en|es|wol|d|h|s|r\d+|lp-[fes]|bibliotheque|library|biblioteca|revues|magazines|livres|books|cahier-vie-et-ministere|jw-meeting-workbook)$/i.test(s)
+          !/^(fr|en|es|wol|d|h|s|r\d+|lp-[fes]|bibliotheque|library|biblioteca|revues|magazines|livres|books|libros|cahier-vie-et-ministere|jw-meeting-workbook)$/i.test(s)
       );
-    const lastSlug = segments[segments.length - 1] || segments.join(' ');
-    return decodeURIComponent(lastSlug)
+    const tail =
+      segments.length >= 2 && /^\d{1,3}$/.test(segments[segments.length - 1])
+        ? segments.slice(-2).join(' ')
+        : segments[segments.length - 1] || segments.join(' ');
+    return decodeURIComponent(tail)
       .replace(/[-_]+/g, ' ')
       .replace(/\bmwb\b/gi, '')
       .replace(/\b\d{6,}\b/g, '')
@@ -1143,7 +1183,7 @@ function extractKeywordsFromUrl(urlStr = '') {
   }
 }
 
-function scoreWolCandidate(title = '', href = '', query = '') {
+function scoreWolCandidate(title = '', href = '', query = '', expectedPub = '') {
   const normTitle = normalizeAscii(title);
   const queryTokens = tokenizeNormalized(query).filter(
     (t) =>
@@ -1185,20 +1225,38 @@ function scoreWolCandidate(title = '', href = '', query = '') {
     score += 25;
   }
 
-  // Extract WOL numeric doc id to favor recent publications (202x / 201x) over 1950s articles or single-word glossary entries
+  // Extract WOL numeric doc id to separate MWB (2020YYNNN), Watchtower (7-digit 202x / 4020x), Book (110x), and Insight (12000x)
   const docMatch = href.match(/\/wol\/[dl]\/r\d+\/lp-[fes]\/(\d+)/i);
   if (docMatch?.[1]) {
     const idStr = docMatch[1];
-    if (/^202[0-9]/.test(idStr)) score += 14;
-    else if (/^201[0-9]/.test(idStr)) score += 8;
-    else if (/^19[456]/.test(idStr)) score -= 8;
-    else if (/^12000/.test(idStr) && queryTokens.length >= 2 && matchedCount < 2) score -= 6;
+    const isMwbDoc = /^2020\d{5}$/.test(idStr);
+    const isWtDoc = (/^202\d{4}$/.test(idStr) && !isMwbDoc) || /^4020\d+$/.test(idStr);
+    const isBookDoc = /^110\d+$/.test(idStr);
+    const isInsightDoc = /^12000\d*$/.test(idStr);
+
+    if (expectedPub === 'w' || expectedPub === 'wp') {
+      if (isMwbDoc) score -= 100;
+      if (normTitle.includes('sommaire')) score -= 50;
+      if (isWtDoc) score += 45;
+    } else if (expectedPub === 'mwb') {
+      if (isMwbDoc) score += 35;
+      if (normTitle.includes('sommaire')) score -= 20;
+    } else if (isBookPublication(expectedPub)) {
+      if (isBookDoc) score += 45;
+      if (isMwbDoc) score -= 80;
+      if (isInsightDoc) score -= 60;
+    } else {
+      if (/^202[0-9]/.test(idStr)) score += 14;
+      else if (/^201[0-9]/.test(idStr)) score += 8;
+      else if (/^19[456]/.test(idStr)) score -= 8;
+      else if (isInsightDoc && queryTokens.length >= 2 && matchedCount < 2) score -= 6;
+    }
   }
 
   return score;
 }
 
-async function tryDirectHttpSiteSearch(query, lang = 'fr', limit = 6) {
+async function tryDirectHttpSiteSearch(query, lang = 'fr', limit = 6, { expectedPub = '' } = {}) {
   const { wolSearchBase } = getSiteConfig(lang);
   const cleanQ = (query || '').trim();
   if (!cleanQ) return [];
@@ -1217,18 +1275,23 @@ async function tryDirectHttpSiteSearch(query, lang = 'fr', limit = 6) {
   const keywordFallback = keywordTokens.slice(0, 6).join(' ');
   const corePairFallback = keywordTokens.slice(0, 3).join(' ');
 
+  let fcParam = '';
+  if (expectedPub === 'w' || expectedPub === 'wp') fcParam = '&fc%5B%5D=w';
+  else if (expectedPub === 'mwb') fcParam = '&fc%5B%5D=mwb';
+  else if (isBookPublication(expectedPub)) fcParam = '&fc%5B%5D=bk';
+
   // NEVER include wolHome here (scraped unrelated homepage "Décembre" calendar links!)
   const searchTargets = [
-    `${wolSearchBase}?q=${encodeURIComponent(cleanQ)}&p=par`,
-    `${wolSearchBase}?q=${encodeURIComponent(cleanQ)}&p=par&r=newest`,
+    `${wolSearchBase}?q=${encodeURIComponent(cleanQ)}&p=par${fcParam}`,
+    `${wolSearchBase}?q=${encodeURIComponent(cleanQ)}&p=par&r=newest${fcParam}`,
     ...(keywordFallback && keywordFallback !== cleanQ.toLowerCase()
       ? [
-          `${wolSearchBase}?q=${encodeURIComponent(keywordFallback)}&p=par`,
-          `${wolSearchBase}?q=${encodeURIComponent(keywordFallback)}&p=par&r=newest`,
+          `${wolSearchBase}?q=${encodeURIComponent(keywordFallback)}&p=par${fcParam}`,
+          `${wolSearchBase}?q=${encodeURIComponent(keywordFallback)}&p=par&r=newest${fcParam}`,
         ]
       : []),
     ...(corePairFallback && corePairFallback !== keywordFallback
-      ? [`${wolSearchBase}?q=${encodeURIComponent(corePairFallback)}&p=par`]
+      ? [`${wolSearchBase}?q=${encodeURIComponent(corePairFallback)}&p=par${fcParam}`]
       : []),
   ];
 
@@ -1266,7 +1329,7 @@ async function tryDirectHttpSiteSearch(query, lang = 'fr', limit = 6) {
       }
       const cleanHref = href.split('#')[0].split('?')[0];
       const linkText = $(el).text().trim();
-      const score = scoreWolCandidate(linkText, cleanHref, keywordFallback || cleanQ);
+      const score = scoreWolCandidate(linkText, cleanHref, keywordFallback || cleanQ, expectedPub);
       const existing = scoredMap.get(cleanHref);
       if (!existing || score > existing.score) {
         scoredMap.set(cleanHref, { url: cleanHref, title: linkText, score });
@@ -1299,6 +1362,7 @@ export async function searchAndScrapeJW({
   maxScrapePages = 3,
   skipAiGrounding = false,
   multiSourceSearch = false,
+  expectedPub = '',
 }) {
   const siteCfg = getSiteConfig(lang);
   const cleanQuery = (query || '').replace(/https?:\/\/\S+/g, '').trim();
@@ -1345,10 +1409,11 @@ export async function searchAndScrapeJW({
   let usedCache = false;
 
   const urlMeta = allDirectUrls.length > 0 ? parseJwOrgUrlMetadata(allDirectUrls[0], lang) : null;
-  const meetingDateCandidate = extractMeetingDateCandidate(
-    `${allDirectUrls[0] || ''} ${cleanQuery}`,
-    urlMeta
-  );
+  const inferredExpectedPub = expectedPub || urlMeta?.pub || '';
+  const allowDateResolve = inferredExpectedPub === 'mwb' || (!inferredExpectedPub && discoveredUrls.length === 0);
+  const meetingDateCandidate = allowDateResolve
+    ? extractMeetingDateCandidate(`${allDirectUrls[0] || ''} ${cleanQuery}`, urlMeta)
+    : null;
 
   if (meetingDateCandidate && discoveredUrls.length === 0) {
     const dtUrls = await resolveWolMeetingDateUrl(meetingDateCandidate, lang);
@@ -1361,7 +1426,7 @@ export async function searchAndScrapeJW({
     cleanQuery && (discoveredUrls.length === 0 || multiSourceSearch);
 
   if (shouldRunSiteSearch) {
-    const searchCacheKey = `jwsearch:v5:${cleanQuery.toLowerCase()}:${lang}:${maxScrapePages}`;
+    const searchCacheKey = `jwsearch:v6:${cleanQuery.toLowerCase()}:${lang}:${inferredExpectedPub || 'any'}:${maxScrapePages}`;
     const cachedSearch = await getCachedValue(searchCacheKey);
     if (cachedSearch && Array.isArray(cachedSearch.urls) && cachedSearch.urls.length > 0) {
       discoveredUrls = [...new Set([...discoveredUrls, ...cachedSearch.urls])].slice(
@@ -1376,7 +1441,8 @@ export async function searchAndScrapeJW({
       const httpFoundUrls = await tryDirectHttpSiteSearch(
         cleanQuery,
         lang,
-        Math.max(maxScrapePages, 6)
+        Math.max(maxScrapePages, 6),
+        { expectedPub: inferredExpectedPub }
       );
       if (httpFoundUrls.length > 0) {
         discoveredUrls = [...new Set([...discoveredUrls, ...httpFoundUrls])].slice(
@@ -1465,29 +1531,36 @@ Retourne les URLs exactes trouvées ainsi qu'un résumé factuel détaillé des 
   bundle.urls = discoveredUrls;
 
   if (discoveredUrls.length > 0) {
+    const targetUrls = discoveredUrls.slice(0, maxScrapePages);
     const scrapeResults = await Promise.all(
-      discoveredUrls
-        .slice(0, maxScrapePages)
-        .map((u) => scrapeSingleUrl(u, { deepScraping, skipSubLinks, prioritizeStudySubLinks, lang }))
+      targetUrls.map((u) => scrapeSingleUrl(u, { deepScraping, skipSubLinks, prioritizeStudySubLinks, lang }))
     );
 
-    let okPages = scrapeResults.filter((p) => p.scrapedOk);
-    const wafBlockedPages = scrapeResults.filter((p) => p.wafBlocked);
+    const slotPages = targetUrls.map(() => []);
+    const wafSlots = [];
+    scrapeResults.forEach((p, idx) => {
+      if (p.scrapedOk) {
+        slotPages[idx].push(p);
+      } else if (p.wafBlocked) {
+        wafSlots.push({ idx, page: p });
+      }
+    });
 
-    // Resolve EVERY WAF-blocked jw.org URL (main link AND any secondary extraLinks) onto WOL HTTP 200
-    if (wafBlockedPages.length > 0) {
-      const existingWolSet = new Set(okPages.map((p) => p.url));
+    // Resolve EVERY WAF-blocked jw.org URL (main link AND any secondary extraLinks) onto WOL HTTP 200 in its original slot order
+    if (wafSlots.length > 0) {
+      const existingWolSet = new Set(slotPages.flat().map((p) => p.url));
       const addedWolUrls = [];
 
-      for (let wIdx = 0; wIdx < wafBlockedPages.length; wIdx++) {
-        const wafPage = wafBlockedPages[wIdx];
-        const isPrimaryWaf = wIdx === 0 && okPages.length === 0;
+      for (const { idx, page: wafPage } of wafSlots) {
+        const isPrimaryWaf = idx === 0;
         let wolFallbackUrls = [];
 
-        const pageMeta = extractMeetingDateCandidate(
-          `${wafPage.url} ${isPrimaryWaf ? cleanQuery : ''}`,
-          parseJwOrgUrlMetadata(wafPage.url, lang)
-        );
+        const pageUrlMeta = parseJwOrgUrlMetadata(wafPage.url, lang);
+        const pageExpectedPub = pageUrlMeta.pub || (isPrimaryWaf ? inferredExpectedPub : '');
+        const pageAllowsDateResolve = pageExpectedPub === 'mwb' || !pageExpectedPub;
+        const pageMeta = pageAllowsDateResolve
+          ? extractMeetingDateCandidate(`${wafPage.url} ${isPrimaryWaf ? cleanQuery : ''}`, pageUrlMeta)
+          : null;
         if (pageMeta) {
           wolFallbackUrls = await resolveWolMeetingDateUrl(pageMeta, lang);
         }
@@ -1501,7 +1574,9 @@ Retourne les URLs exactes trouvées ainsi qu'un résumé factuel détaillé des 
             (isPrimaryWaf ? cleanQuery : '') ||
             extractKeywordsFromUrl(wafPage.url);
           if (slugQuery) {
-            wolFallbackUrls = await tryDirectHttpSiteSearch(slugQuery, lang, 2);
+            wolFallbackUrls = await tryDirectHttpSiteSearch(slugQuery, lang, 3, {
+              expectedPub: pageExpectedPub,
+            });
           }
         }
 
@@ -1509,13 +1584,18 @@ Retourne les URLs exactes trouvées ainsi qu'un résumé factuel détaillé des 
         if (candidateUrls.length > 0) {
           const wolResults = await Promise.all(
             candidateUrls.map((u) =>
-              scrapeSingleUrl(u, { deepScraping, skipSubLinks, prioritizeStudySubLinks, lang })
+              scrapeSingleUrl(u, {
+                deepScraping,
+                skipSubLinks: pageExpectedPub === 'w' || pageExpectedPub === 'wp' ? true : skipSubLinks,
+                prioritizeStudySubLinks,
+                lang,
+              })
             )
           );
           for (const wr of wolResults) {
             if (wr.scrapedOk && !existingWolSet.has(wr.url)) {
               existingWolSet.add(wr.url);
-              okPages.push(wr);
+              slotPages[idx].push(wr);
               addedWolUrls.push(wr.url);
             }
           }
@@ -1527,6 +1607,7 @@ Retourne les URLs exactes trouvées ainsi qu'un résumé factuel détaillé des 
       }
     }
 
+    const okPages = slotPages.flat();
     bundle.scrapedPages = okPages;
     if (okPages.length > 0) {
       const totalBudget = multiSourceSearch
@@ -1569,7 +1650,7 @@ Retourne les URLs exactes trouvées ainsi qu'un résumé factuel détaillé des 
         bundle.publicationInfo.matchedTitle ? `Article ciblé : ${bundle.publicationInfo.matchedTitle}\n` : ''
       }${artListText ? `Articles / Semaines du numéro :\n${artListText}` : ''}`.trim();
       bundle.diagnostic = 'Diagnostic : [Lien Direct + Métadonnées JW.ORG]';
-    } else if (wafBlockedPages.length > 0) {
+    } else if (wafSlots.length > 0) {
       bundle.needsUrlContextInGeneration = true;
       bundle.diagnostic = allDirectUrls.length > 0
         ? 'Diagnostic : [Lien Direct JW.ORG]'

@@ -16,8 +16,109 @@ import {
   buildUltraStructuredTemplate,
   buildCompactScrapedBundle,
   buildMinistrySectionPrompts,
-  partitionMinistryContext,
+  buildMinistrySinglePartPrompt,
+  extractWatchtowerBlocks,
+  buildWatchtowerChunkPrompts,
 } from './_lib/promptBuilder.js';
+
+async function executeMultiPass({ ai, res, body, promptFactories, footerMarkdown, finalThemeTitle }) {
+  const runSafeSectionPass = (promptFactory) =>
+    withRetryAndFallback(
+      () =>
+        ai.models.generateContent({
+          model: PRIMARY_FLASH_MODEL,
+          contents: promptFactory(false),
+          config: buildModelConfig(PRIMARY_FLASH_MODEL),
+        }),
+      () =>
+        ai.models.generateContent({
+          model: FALLBACK_FLASH_MODEL,
+          contents: promptFactory(false),
+          config: buildModelConfig(FALLBACK_FLASH_MODEL),
+        }),
+      {
+        retries: 3,
+        compactPrimaryFn: () =>
+          ai.models.generateContent({
+            model: PRIMARY_FLASH_MODEL,
+            contents: promptFactory(true),
+            config: buildModelConfig(PRIMARY_FLASH_MODEL),
+          }),
+        compactFallbackFn: () =>
+          ai.models.generateContent({
+            model: FALLBACK_FLASH_MODEL,
+            contents: promptFactory(true),
+            config: buildModelConfig(FALLBACK_FLASH_MODEL),
+          }),
+      }
+    ).then(
+      (r) => ({ ok: true, text: (r?.text || '').trim() }),
+      (err) => ({ ok: false, err })
+    );
+
+  const passes = promptFactories.map((factory) => runSafeSectionPass(factory));
+
+  if (body.preferJson) {
+    const results = await Promise.all(passes);
+    const failed = results.find((r) => !r.ok);
+    if (failed) {
+      throw failed.err;
+    }
+    const fullText = [...results.map((r) => r.text), footerMarkdown]
+      .filter(Boolean)
+      .join('\n\n');
+    return res.json({
+      text: fullText,
+      title: finalThemeTitle,
+      aiExplanation: fullText,
+    });
+  }
+
+  res.status(200);
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, no-transform');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') {
+    res.flushHeaders();
+  }
+
+  let firstChunkSent = false;
+  const keepaliveTimer = setInterval(() => {
+    if (!firstChunkSent && !res.writableEnded) {
+      try {
+        res.write(' ');
+      } catch {
+        // Ignore closed socket
+      }
+    }
+  }, 3000);
+
+  try {
+    for (let idx = 0; idx < passes.length; idx++) {
+      const outcome = await passes[idx];
+      if (!outcome.ok) {
+        throw outcome.err;
+      }
+      if (outcome.text) {
+        const prefix = firstChunkSent ? '\n\n' : '';
+        firstChunkSent = true;
+        res.write(`${prefix}${outcome.text}`);
+      }
+    }
+    if (footerMarkdown) {
+      res.write(`${firstChunkSent ? '\n\n' : ''}${footerMarkdown}`);
+    }
+    res.end();
+  } catch (multiErr) {
+    const formatted = formatGeminiUserError(multiErr);
+    if (!res.writableEnded) {
+      res.write(firstChunkSent ? `\n\n${formatted}` : formatted);
+      res.end();
+    }
+  } finally {
+    clearInterval(keepaliveTimer);
+  }
+}
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
@@ -131,6 +232,10 @@ Le thème doit être court (moins de 10 mots) et percutant. Ne renvoie QUE le th
             : contentString;
 
       const isStructuredStudy = type === 'MINISTRY' || type === 'WATCHTOWER';
+      const expectedPub = type === 'WATCHTOWER' ? 'w' : type === 'MINISTRY' ? 'mwb' : '';
+      const shouldSkipSubLinks =
+        type === 'WATCHTOWER' ? true : type === 'MINISTRY' ? false : !deepScraping;
+
       scrapedBundle = await searchAndScrapeJW({
         ai,
         query: searchQuery,
@@ -138,10 +243,11 @@ Le thème doit être court (moins de 10 mots) et percutant. Ne renvoie QUE le th
         lang: userLanguage,
         contentOptions,
         deepScraping,
-        skipSubLinks: isStructuredStudy ? false : !deepScraping,
+        skipSubLinks: shouldSkipSubLinks,
         prioritizeStudySubLinks: isStructuredStudy,
         maxScrapePages: isStructuredStudy || deepScraping ? Math.max(4, Math.min(8, directUrls.length || 2)) : 1,
         skipAiGrounding: true,
+        expectedPub,
       });
 
       if (scrapedBundle?.fatalError) {
@@ -245,154 +351,37 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
           diagnostic,
         });
 
-        const runSafeSectionPass = (promptFactory) =>
-          withRetryAndFallback(
-            () =>
-              ai.models.generateContent({
-                model: PRIMARY_FLASH_MODEL,
-                contents: promptFactory(false),
-                config: buildModelConfig(PRIMARY_FLASH_MODEL),
-              }),
-            () =>
-              ai.models.generateContent({
-                model: FALLBACK_FLASH_MODEL,
-                contents: promptFactory(false),
-                config: buildModelConfig(FALLBACK_FLASH_MODEL),
-              }),
-            {
-              retries: 3,
-              compactPrimaryFn: () =>
-                ai.models.generateContent({
-                  model: PRIMARY_FLASH_MODEL,
-                  contents: promptFactory(true),
-                  config: buildModelConfig(PRIMARY_FLASH_MODEL),
-                }),
-              compactFallbackFn: () =>
-                ai.models.generateContent({
-                  model: FALLBACK_FLASH_MODEL,
-                  contents: promptFactory(true),
-                  config: buildModelConfig(FALLBACK_FLASH_MODEL),
-                }),
-            }
-          ).then(
-            (r) => ({ ok: true, text: (r?.text || '').trim() }),
-            (err) => ({ ok: false, err })
-          );
-
-        const pHeader = runSafeSectionPass(makeHeaderPrompt);
-        const pJoyaux = runSafeSectionPass(makeJoyauxPrompt);
-        const pApplique = runSafeSectionPass(makeAppliquePrompt);
-        const pVie = runSafeSectionPass(makeViePrompt);
-
-        if (body.preferJson) {
-          const results = await Promise.all([pHeader, pJoyaux, pApplique, pVie]);
-          const failed = results.find((r) => !r.ok);
-          if (failed) {
-            throw failed.err;
-          }
-          const fullText = [...results.map((r) => r.text), footerMarkdown]
-            .filter(Boolean)
-            .join('\n\n');
-          return res.json({
-            text: fullText,
-            title: finalThemeTitle,
-            aiExplanation: fullText,
-          });
-        }
-
-        res.status(200);
-        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, no-transform');
-        res.setHeader('X-Accel-Buffering', 'no');
-        if (typeof res.flushHeaders === 'function') {
-          res.flushHeaders();
-        }
-
-        let firstChunkSent = false;
-        const keepaliveTimer = setInterval(() => {
-          if (!firstChunkSent && !res.writableEnded) {
-            try {
-              res.write(' ');
-            } catch {
-              // Ignore closed socket
-            }
-          }
-        }, 3000);
-
-        try {
-          const passes = [pHeader, pJoyaux, pApplique, pVie];
-          for (let idx = 0; idx < passes.length; idx++) {
-            const outcome = await passes[idx];
-            if (!outcome.ok) {
-              throw outcome.err;
-            }
-            if (outcome.text) {
-              const prefix = firstChunkSent ? '\n\n' : '';
-              firstChunkSent = true;
-              res.write(`${prefix}${outcome.text}`);
-            }
-          }
-          if (footerMarkdown) {
-            res.write(`${firstChunkSent ? '\n\n' : ''}${footerMarkdown}`);
-          }
-          res.end();
-        } catch (multiErr) {
-          const formatted = formatGeminiUserError(multiErr);
-          if (!res.writableEnded) {
-            res.write(firstChunkSent ? `\n\n${formatted}` : formatted);
-            res.end();
-          }
-        } finally {
-          clearInterval(keepaliveTimer);
-        }
+        await executeMultiPass({
+          ai,
+          res,
+          body,
+          promptFactories: [makeHeaderPrompt, makeJoyauxPrompt, makeAppliquePrompt, makeViePrompt],
+          footerMarkdown,
+          finalThemeTitle,
+        });
         return;
       }
 
       // Single-section button mode (perles_spirituelles, joyaux_parole_dieu, applique_ministere, vie_chretienne, etude_biblique_assemblee)
-      let partSpecificDirective = '';
-      if (part === 'perles_spirituelles') {
-        partSpecificDirective = `FOCUS EXCLUSIF SUR "2. PERLES SPIRITUELLES" :
-- Reprends CHAQUE question posée avec son verset et sa référence (\`it\` / \`w\` scrappés) et réponds-y intégralement.
-- Traite OBLIGATOIREMENT la question ouverte *"Quelles perles spirituelles avez-vous tirées de la lecture de la Bible de cette semaine ?"* en proposant **5 perles spirituelles distinctes et approfondies** tirées de la lecture biblique hebdomadaire.
-- Pour chaque question et chaque perle, utilise : d'abord **Réponse détaillée & Explication des versets**, puis \`o Réponses (Informations Clés)\`, \`o Commentaires\`, \`o Applications\`.`;
-      } else if (part === 'joyaux_parole_dieu') {
-        partSpecificDirective = `FOCUS EXCLUSIF SUR "JOYAUX DE LA PAROLE DE DIEU" :
-- Rédige le script complet du discours d'introduction (point 1) avec TOUS ses sous-points.
-- Traite TOUTES les questions des **Perles spirituelles** (question avec référence \`it\`/\`w\` + **4 perles distinctes** pour la question ouverte sur la lecture hebdomadaire).
-- Inclus les conseils pratiques pour la **Lecture de la Bible** (point 3 + leçon \`th\`).`;
-      } else if (part === 'applique_ministere') {
-        partSpecificDirective = `FOCUS EXCLUSIF SUR "APPLIQUE-TOI AU MINISTÈRE" :
-- Traite **TOUS les exposés numérotés** présents dans cette section (ex: 4, 5, 6, 7...) **individuellement sans en omettre ni en fusionner aucun**.
-- Pour CHAQUE exposé : intègre la leçon/idée \`lmd\` scrappée et rédige un **Dialogue Complet Prêt à l'Oral** (ou **Discours Complet** si c'est un discours d'élève) suivi du Modèle à 3 Piliers.`;
-      } else if (part === 'etude_biblique_assemblee' || part === 'vie_chretienne') {
-        partSpecificDirective = `FOCUS EXCLUSIF SUR "VIE CHRÉTIENNE" & "ÉTUDE BIBLIQUE DE L'ASSEMBLÉE" :
-- Pour la discussion/vidéo, réponds séparément à CHAQUE question posée.
-- Pour l'**Étude biblique de l'assemblée**, développe TOUTES les histoires, chapitres ou sections du sous-article (\`lfb\`, \`bt\`, \`lff\`, etc.) et réponds individuellement à **ABSOLUMENT TOUTES les questions** présentes dans le sous-lien (*Questions*, *Question de réflexion*, *Pour aller plus loin*, *Tire des leçons*, *Élargis ta réflexion*...) sans jamais rien abréger.`;
-      }
-
-      modeSpecificRules = `DIRECTIVES SPÉCIFIQUES AU CAHIER VIE ET MINISTÈRE :
-- Base-toi scrupuleusement sur la SEMAINE EXACTE et le programme scrappé fourni.
-- ${partSpecificDirective}
-- Zéro omission : chaque question, chaque exposé et chaque histoire du sous-lien ciblé doit être traité individuellement selon le format demandé (Réponse détaillée & Explication des versets, puis \`o Réponses\`, \`o Commentaires\`, \`o Applications\`).`;
+      // Handled strictly inside buildMinistrySinglePartPrompt below so only the chosen section is generated.
     }
 
     const buildPromptVariant = (compact = false) => {
-      let targetBundle = compact ? buildCompactScrapedBundle(scrapedBundle) : scrapedBundle;
-      if (type === 'MINISTRY' && part && part !== 'tout' && scrapedBundle) {
-        const ctx = partitionMinistryContext(scrapedBundle, contentString, compact);
-        const focusedText =
-          part === 'joyaux_parole_dieu' || part === 'perles_spirituelles'
-            ? ctx.joyauxContext
-            : part === 'applique_ministere'
-              ? ctx.appliqueContext
-              : ctx.vieContext;
-        if (focusedText) {
-          targetBundle = {
-            ...targetBundle,
-            combinedText: focusedText,
-          };
-        }
+      if (type === 'MINISTRY' && part && part !== 'tout') {
+        return buildMinistrySinglePartPrompt({
+          part,
+          themeTitle: finalThemeTitle,
+          today,
+          lang: userLanguage,
+          userPreferences,
+          sourceInput: contentString,
+          scrapedBundle,
+          contentInclusionBlock,
+          diagnostic,
+          compact,
+        });
       }
+      const targetBundle = compact ? buildCompactScrapedBundle(scrapedBundle) : scrapedBundle;
       const inclusion = compact
         ? buildContentInclusionBlock({
             contentOptions,
@@ -419,8 +408,6 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
       });
     };
 
-    const prompt = buildPromptVariant(false);
-
     // Single intelligent pass (no invalid urlContext 400 tool call)
     const hasRichLocalSource =
       Boolean(scrapedBundle?.combinedText && scrapedBundle.combinedText.length > 300) ||
@@ -430,6 +417,38 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
       scrapedBundle?.needsUrlContextInGeneration && !hasRichLocalSource && directUrls.length === 0
     );
 
+    // Watchtower full-article block chunking (>= 8 numbered questions/paragraphs, works for both URL & manualText)
+    if (type === 'WATCHTOWER' && !needsLiveTools) {
+      const wtRawText = isManualText
+        ? contentString
+        : scrapedBundle?.scrapedPages?.[0]?.text || scrapedBundle?.combinedText || scrapedBundle?.groundedSummary || '';
+      const wtBlocks = wtRawText.length > 1200 ? extractWatchtowerBlocks(wtRawText) : null;
+      if (wtBlocks && wtBlocks.chunks.length >= 2) {
+        const { makeHeaderPrompt, chunkPromptFactories, footerMarkdown } = buildWatchtowerChunkPrompts({
+          themeTitle: finalThemeTitle,
+          today,
+          lang: userLanguage,
+          userPreferences,
+          sourceInput: contentString,
+          scrapedBundle,
+          blocks: wtBlocks,
+          contentInclusionBlock,
+          diagnostic,
+        });
+
+        await executeMultiPass({
+          ai,
+          res,
+          body,
+          promptFactories: [makeHeaderPrompt, ...chunkPromptFactories.map((c) => c.makePrompt)],
+          footerMarkdown,
+          finalThemeTitle,
+        });
+        return;
+      }
+    }
+
+    const prompt = buildPromptVariant(false);
     const tools = needsLiveTools ? [{ googleSearch: {} }] : undefined;
 
     if (body.preferJson) {
