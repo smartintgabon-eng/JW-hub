@@ -763,7 +763,7 @@ export async function scrapeSingleUrl(
 ) {
   const cleanUrl = url.trim();
   const modeTag = prioritizeStudySubLinks ? 'study' : deepScraping ? 'deep' : skipSubLinks ? 'fast' : 'std';
-  const cacheKey = `scrape:v7:${cleanUrl}:${modeTag}`;
+  const cacheKey = `scrape:v8:${cleanUrl}:${modeTag}`;
   const cached = await getCachedValue(cacheKey);
   if (cached) return cached;
 
@@ -1006,7 +1006,7 @@ export async function scrapeSingleUrl(
 
     result.description = ogDesc || extractFirstMeaningfulParagraph(mainText);
 
-    const subLimit = skipSubLinks ? 0 : prioritizeStudySubLinks || deepScraping ? 8 : 3;
+    const subLimit = skipSubLinks ? 0 : prioritizeStudySubLinks || deepScraping ? 16 : 3;
     const sortedSubLinks = [...subLinks].sort((a, b) => b.priority - a.priority);
     const filteredSubLinks =
       sortedSubLinks.some((s) => s.priority >= 40)
@@ -1096,7 +1096,7 @@ export async function scrapeSingleUrl(
             }
 
             if (!sText) return '';
-            const perSubLimit = subEntry.priority >= 95 ? 10500 : 3500;
+            const perSubLimit = subEntry.priority >= 95 ? 22000 : 4500;
             const labelTitle = subEntry.text || cleanArticleTitle($sub('title').text().trim());
             return `\n\n--- SOUS-ARTICLE (${labelTitle}) [${subUrl}] ---\n${sText.substring(0, perSubLimit)}`;
           } catch {
@@ -1107,7 +1107,7 @@ export async function scrapeSingleUrl(
       subText = subResults.filter(Boolean).join('');
     }
 
-    const textLimit = prioritizeStudySubLinks || deepScraping ? 30000 : 14000;
+    const textLimit = prioritizeStudySubLinks || deepScraping ? 55000 : 14000;
     result.text = (mainText + subText).substring(0, textLimit);
     result.scrapedOk = result.text.length > 100;
 
@@ -1474,33 +1474,56 @@ Retourne les URLs exactes trouvées ainsi qu'un résumé factuel détaillé des 
     let okPages = scrapeResults.filter((p) => p.scrapedOk);
     const wafBlockedPages = scrapeResults.filter((p) => p.wafBlocked);
 
-    // If direct jw.org URL hit 202 WAF, resolve first via WOL exact meeting date (/wol/dt/...), then via pub-media title / slug
-    if (okPages.length === 0 && wafBlockedPages.length > 0) {
-      let wolFallbackUrls = [];
-      if (meetingDateCandidate) {
-        wolFallbackUrls = await resolveWolMeetingDateUrl(meetingDateCandidate, lang);
-      }
-      if (wolFallbackUrls.length === 0) {
-        const slugQuery =
-          bundle.publicationInfo?.matchedTitle ||
-          cleanQuery ||
-          extractKeywordsFromUrl(wafBlockedPages[0].url);
-        if (slugQuery) {
-          wolFallbackUrls = await tryDirectHttpSiteSearch(slugQuery, lang, Math.max(maxScrapePages, 4));
-        }
-      }
-      if (wolFallbackUrls.length > 0) {
-        const wolResults = await Promise.all(
-          wolFallbackUrls
-            .slice(0, Math.min(maxScrapePages, 4))
-            .map((u) => scrapeSingleUrl(u, { deepScraping, skipSubLinks, prioritizeStudySubLinks, lang }))
+    // Resolve EVERY WAF-blocked jw.org URL (main link AND any secondary extraLinks) onto WOL HTTP 200
+    if (wafBlockedPages.length > 0) {
+      const existingWolSet = new Set(okPages.map((p) => p.url));
+      const addedWolUrls = [];
+
+      for (let wIdx = 0; wIdx < wafBlockedPages.length; wIdx++) {
+        const wafPage = wafBlockedPages[wIdx];
+        const isPrimaryWaf = wIdx === 0 && okPages.length === 0;
+        let wolFallbackUrls = [];
+
+        const pageMeta = extractMeetingDateCandidate(
+          `${wafPage.url} ${isPrimaryWaf ? cleanQuery : ''}`,
+          parseJwOrgUrlMetadata(wafPage.url, lang)
         );
-        const wolOk = wolResults.filter((p) => p.scrapedOk);
-        if (wolOk.length > 0) {
-          okPages = wolOk;
-          // Always keep the user's real jw.org URL first!
-          bundle.urls = [...new Set([...discoveredUrls, ...wolFallbackUrls])].slice(0, 6);
+        if (pageMeta) {
+          wolFallbackUrls = await resolveWolMeetingDateUrl(pageMeta, lang);
         }
+        if (wolFallbackUrls.length === 0) {
+          const pagePubInfo =
+            isPrimaryWaf && bundle.publicationInfo
+              ? bundle.publicationInfo
+              : await resolvePubMediaForUrl(wafPage.url, lang);
+          const slugQuery =
+            pagePubInfo?.matchedTitle ||
+            (isPrimaryWaf ? cleanQuery : '') ||
+            extractKeywordsFromUrl(wafPage.url);
+          if (slugQuery) {
+            wolFallbackUrls = await tryDirectHttpSiteSearch(slugQuery, lang, 2);
+          }
+        }
+
+        const candidateUrls = wolFallbackUrls.filter((u) => !existingWolSet.has(u)).slice(0, isPrimaryWaf ? 2 : 1);
+        if (candidateUrls.length > 0) {
+          const wolResults = await Promise.all(
+            candidateUrls.map((u) =>
+              scrapeSingleUrl(u, { deepScraping, skipSubLinks, prioritizeStudySubLinks, lang })
+            )
+          );
+          for (const wr of wolResults) {
+            if (wr.scrapedOk && !existingWolSet.has(wr.url)) {
+              existingWolSet.add(wr.url);
+              okPages.push(wr);
+              addedWolUrls.push(wr.url);
+            }
+          }
+        }
+      }
+
+      if (addedWolUrls.length > 0) {
+        bundle.urls = [...new Set([...discoveredUrls, ...addedWolUrls])].slice(0, 8);
       }
     }
 
@@ -1511,9 +1534,9 @@ Retourne les URLs exactes trouvées ainsi qu'un résumé factuel détaillé des 
           ? 24000
           : 18000
         : prioritizeStudySubLinks || deepScraping
-          ? 30000
+          ? 55000
           : 14000;
-      const perPageBudget = Math.max(2400, Math.floor(totalBudget / okPages.length));
+      const perPageBudget = Math.max(3500, Math.floor(totalBudget / okPages.length));
 
       bundle.combinedText = okPages
         .map((p) => `### SOURCE : ${p.title || p.url} (${p.url})\n${p.text.substring(0, perPageBudget)}`)

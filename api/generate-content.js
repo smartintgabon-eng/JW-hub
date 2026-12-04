@@ -15,6 +15,8 @@ import {
   buildContentInclusionBlock,
   buildUltraStructuredTemplate,
   buildCompactScrapedBundle,
+  buildMinistrySectionPrompts,
+  partitionMinistryContext,
 } from './_lib/promptBuilder.js';
 
 export default async function handler(req, res) {
@@ -138,7 +140,7 @@ Le thème doit être court (moins de 10 mots) et percutant. Ne renvoie QUE le th
         deepScraping,
         skipSubLinks: isStructuredStudy ? false : !deepScraping,
         prioritizeStudySubLinks: isStructuredStudy,
-        maxScrapePages: isStructuredStudy || deepScraping ? 2 : 1,
+        maxScrapePages: isStructuredStudy || deepScraping ? Math.max(4, Math.min(8, directUrls.length || 2)) : 1,
         skipAiGrounding: true,
       });
 
@@ -215,21 +217,182 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
         'Tu es un assistant expert pour la préparation complète de la réunion "Vie Chrétienne et Ministère" des Témoins de Jéhovah.';
       modeTitle = `Cahier Vie et Ministère${part && part !== 'tout' ? ` — Section : ${part.replace(/_/g, ' ')}` : ''}`;
       includeTopTitleAndDate = false;
+
+      // Orchestrated 4-pass parallel section generation when generating the FULL week (part === 'tout')
+      const hasMinistryRichSource =
+        Boolean(scrapedBundle?.combinedText && scrapedBundle.combinedText.length > 300) ||
+        Boolean(scrapedBundle?.groundedSummary && scrapedBundle.groundedSummary.length > 300) ||
+        (isManualText && contentString.length > 400);
+      const needsSearchOnlyFallback = Boolean(
+        scrapedBundle?.needsUrlContextInGeneration && !hasMinistryRichSource && directUrls.length === 0
+      );
+      const isFullMinistryWeek = !part || part === 'tout';
+      if (isFullMinistryWeek && !needsSearchOnlyFallback) {
+        const {
+          makeHeaderPrompt,
+          makeJoyauxPrompt,
+          makeAppliquePrompt,
+          makeViePrompt,
+          footerMarkdown,
+        } = buildMinistrySectionPrompts({
+          themeTitle: finalThemeTitle,
+          today,
+          lang: userLanguage,
+          userPreferences,
+          sourceInput: contentString,
+          scrapedBundle,
+          contentInclusionBlock,
+          diagnostic,
+        });
+
+        const runSafeSectionPass = (promptFactory) =>
+          withRetryAndFallback(
+            () =>
+              ai.models.generateContent({
+                model: PRIMARY_FLASH_MODEL,
+                contents: promptFactory(false),
+                config: buildModelConfig(PRIMARY_FLASH_MODEL),
+              }),
+            () =>
+              ai.models.generateContent({
+                model: FALLBACK_FLASH_MODEL,
+                contents: promptFactory(false),
+                config: buildModelConfig(FALLBACK_FLASH_MODEL),
+              }),
+            {
+              retries: 3,
+              compactPrimaryFn: () =>
+                ai.models.generateContent({
+                  model: PRIMARY_FLASH_MODEL,
+                  contents: promptFactory(true),
+                  config: buildModelConfig(PRIMARY_FLASH_MODEL),
+                }),
+              compactFallbackFn: () =>
+                ai.models.generateContent({
+                  model: FALLBACK_FLASH_MODEL,
+                  contents: promptFactory(true),
+                  config: buildModelConfig(FALLBACK_FLASH_MODEL),
+                }),
+            }
+          ).then(
+            (r) => ({ ok: true, text: (r?.text || '').trim() }),
+            (err) => ({ ok: false, err })
+          );
+
+        const pHeader = runSafeSectionPass(makeHeaderPrompt);
+        const pJoyaux = runSafeSectionPass(makeJoyauxPrompt);
+        const pApplique = runSafeSectionPass(makeAppliquePrompt);
+        const pVie = runSafeSectionPass(makeViePrompt);
+
+        if (body.preferJson) {
+          const results = await Promise.all([pHeader, pJoyaux, pApplique, pVie]);
+          const failed = results.find((r) => !r.ok);
+          if (failed) {
+            throw failed.err;
+          }
+          const fullText = [...results.map((r) => r.text), footerMarkdown]
+            .filter(Boolean)
+            .join('\n\n');
+          return res.json({
+            text: fullText,
+            title: finalThemeTitle,
+            aiExplanation: fullText,
+          });
+        }
+
+        res.status(200);
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, no-transform');
+        res.setHeader('X-Accel-Buffering', 'no');
+        if (typeof res.flushHeaders === 'function') {
+          res.flushHeaders();
+        }
+
+        let firstChunkSent = false;
+        const keepaliveTimer = setInterval(() => {
+          if (!firstChunkSent && !res.writableEnded) {
+            try {
+              res.write(' ');
+            } catch {
+              // Ignore closed socket
+            }
+          }
+        }, 3000);
+
+        try {
+          const passes = [pHeader, pJoyaux, pApplique, pVie];
+          for (let idx = 0; idx < passes.length; idx++) {
+            const outcome = await passes[idx];
+            if (!outcome.ok) {
+              throw outcome.err;
+            }
+            if (outcome.text) {
+              const prefix = firstChunkSent ? '\n\n' : '';
+              firstChunkSent = true;
+              res.write(`${prefix}${outcome.text}`);
+            }
+          }
+          if (footerMarkdown) {
+            res.write(`${firstChunkSent ? '\n\n' : ''}${footerMarkdown}`);
+          }
+          res.end();
+        } catch (multiErr) {
+          const formatted = formatGeminiUserError(multiErr);
+          if (!res.writableEnded) {
+            res.write(firstChunkSent ? `\n\n${formatted}` : formatted);
+            res.end();
+          }
+        } finally {
+          clearInterval(keepaliveTimer);
+        }
+        return;
+      }
+
+      // Single-section button mode (perles_spirituelles, joyaux_parole_dieu, applique_ministere, vie_chretienne, etude_biblique_assemblee)
+      let partSpecificDirective = '';
+      if (part === 'perles_spirituelles') {
+        partSpecificDirective = `FOCUS EXCLUSIF SUR "2. PERLES SPIRITUELLES" :
+- Reprends CHAQUE question posée avec son verset et sa référence (\`it\` / \`w\` scrappés) et réponds-y intégralement.
+- Traite OBLIGATOIREMENT la question ouverte *"Quelles perles spirituelles avez-vous tirées de la lecture de la Bible de cette semaine ?"* en proposant **5 perles spirituelles distinctes et approfondies** tirées de la lecture biblique hebdomadaire.
+- Pour chaque question et chaque perle, utilise : d'abord **Réponse détaillée & Explication des versets**, puis \`o Réponses (Informations Clés)\`, \`o Commentaires\`, \`o Applications\`.`;
+      } else if (part === 'joyaux_parole_dieu') {
+        partSpecificDirective = `FOCUS EXCLUSIF SUR "JOYAUX DE LA PAROLE DE DIEU" :
+- Rédige le script complet du discours d'introduction (point 1) avec TOUS ses sous-points.
+- Traite TOUTES les questions des **Perles spirituelles** (question avec référence \`it\`/\`w\` + **4 perles distinctes** pour la question ouverte sur la lecture hebdomadaire).
+- Inclus les conseils pratiques pour la **Lecture de la Bible** (point 3 + leçon \`th\`).`;
+      } else if (part === 'applique_ministere') {
+        partSpecificDirective = `FOCUS EXCLUSIF SUR "APPLIQUE-TOI AU MINISTÈRE" :
+- Traite **TOUS les exposés numérotés** présents dans cette section (ex: 4, 5, 6, 7...) **individuellement sans en omettre ni en fusionner aucun**.
+- Pour CHAQUE exposé : intègre la leçon/idée \`lmd\` scrappée et rédige un **Dialogue Complet Prêt à l'Oral** (ou **Discours Complet** si c'est un discours d'élève) suivi du Modèle à 3 Piliers.`;
+      } else if (part === 'etude_biblique_assemblee' || part === 'vie_chretienne') {
+        partSpecificDirective = `FOCUS EXCLUSIF SUR "VIE CHRÉTIENNE" & "ÉTUDE BIBLIQUE DE L'ASSEMBLÉE" :
+- Pour la discussion/vidéo, réponds séparément à CHAQUE question posée.
+- Pour l'**Étude biblique de l'assemblée**, développe TOUTES les histoires, chapitres ou sections du sous-article (\`lfb\`, \`bt\`, \`lff\`, etc.) et réponds individuellement à **ABSOLUMENT TOUTES les questions** présentes dans le sous-lien (*Questions*, *Question de réflexion*, *Pour aller plus loin*, *Tire des leçons*, *Élargis ta réflexion*...) sans jamais rien abréger.`;
+      }
+
       modeSpecificRules = `DIRECTIVES SPÉCIFIQUES AU CAHIER VIE ET MINISTÈRE :
-- Base-toi scrupuleusement sur la SEMAINE EXACTE et le programme scrappé fourni${part && part !== 'tout' ? `, en traitant prioritairement la section "${part.replace(/_/g, ' ')}"` : ' et traite L’INTÉGRALITÉ des 3 grandes sections'}.
-- Les titres des 3 grandes sections doivent être clairement identifiés en MAJUSCULES : **JOYAUX DE LA PAROLE DE DIEU**, **APPLIQUE-TOI AU MINISTÈRE**, **VIE CHRÉTIENNE**.
-- **COUVERTURE EXHAUSTIVE DES QUESTIONS (OBLIGATOIRE)** : Ne saute AUCUNE question du cahier NI AUCUNE question issue des sous-articles scrappés (\`--- SOUS-ARTICLE ...\`).
-- **JOYAUX DE LA PAROLE DE DIEU** :
-  1. Rédige le script complet du discours d'introduction.
-  2. Pour CHAQUE question des **Perles spirituelles** (y compris la question sur le verset avec sa référence \`it\` / \`w\` scrappée ET la question ouverte *"Quelles perles spirituelles avez-vous tirées de la lecture de la Bible de cette semaine ?"*), applique obligatoirement : d'abord **Réponse détaillée & Explication des versets**, puis \`o Réponses (Informations Clés)\`, \`o Commentaires\`, \`o Applications\`.
-- **APPLIQUE-TOI AU MINISTÈRE** : Rédige les dialogues complets ou le script du discours pour chaque exposé en respectant exactement le cadre, les leçons (\`lmd\`, \`th\`) et le thème.
-- **VIE CHRÉTIENNE** :
-  1. Pour la discussion avec vidéo, adopte un ton chaleureux et réponds explicitement à CHAQUE question posée après la vidéo (Réponse détaillée + 3 Piliers).
-  2. Pour l'**Étude biblique de l'assemblée** (ex: \`lfb\` histoires ou publication citée dans le sous-lien), exploite le contenu complet du sous-article scrappé : présente les points/histoires clés et réponds individuellement à **TOUTES les questions** figurant dans ce sous-article (*Questions*, *Question de réflexion*, *Pour aller plus loin*, *Tire des leçons*, *Élargis ta réflexion*) selon le format Réponse détaillée + Explication des versets puis Modèle à 3 Piliers.`;
+- Base-toi scrupuleusement sur la SEMAINE EXACTE et le programme scrappé fourni.
+- ${partSpecificDirective}
+- Zéro omission : chaque question, chaque exposé et chaque histoire du sous-lien ciblé doit être traité individuellement selon le format demandé (Réponse détaillée & Explication des versets, puis \`o Réponses\`, \`o Commentaires\`, \`o Applications\`).`;
     }
 
     const buildPromptVariant = (compact = false) => {
-      const targetBundle = compact ? buildCompactScrapedBundle(scrapedBundle) : scrapedBundle;
+      let targetBundle = compact ? buildCompactScrapedBundle(scrapedBundle) : scrapedBundle;
+      if (type === 'MINISTRY' && part && part !== 'tout' && scrapedBundle) {
+        const ctx = partitionMinistryContext(scrapedBundle, contentString, compact);
+        const focusedText =
+          part === 'joyaux_parole_dieu' || part === 'perles_spirituelles'
+            ? ctx.joyauxContext
+            : part === 'applique_ministere'
+              ? ctx.appliqueContext
+              : ctx.vieContext;
+        if (focusedText) {
+          targetBundle = {
+            ...targetBundle,
+            combinedText: focusedText,
+          };
+        }
+      }
       const inclusion = compact
         ? buildContentInclusionBlock({
             contentOptions,
