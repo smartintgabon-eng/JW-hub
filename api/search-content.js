@@ -193,7 +193,7 @@ export default async function handler(req, res) {
 
     // --- CONFIRM MODE (MAX 1 GEMINI CALL + SHARED CACHE FOR GENERATION) ---
     if (confirmMode) {
-      const previewCacheKey = `preview:v6:${String(questionOrSubject).trim().toLowerCase()}:${userLanguage}`;
+      const previewCacheKey = `preview:v7:${String(questionOrSubject).trim().toLowerCase()}:${userLanguage}`;
       const cachedPreview = await getCachedValue(previewCacheKey);
       if (cachedPreview) {
         return res.json(cachedPreview);
@@ -448,8 +448,8 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       contentOptions,
       deepScraping,
       skipSubLinks: !deepScraping && !isDirectUrlOnly,
-      maxScrapePages: isDirectUrlOnly ? 2 : 6,
-      skipAiGrounding: true,
+      maxScrapePages: isDirectUrlOnly ? 2 : 7,
+      skipAiGrounding: false,
       multiSourceSearch: !isDirectUrlOnly,
     });
 
@@ -485,7 +485,7 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
     const modeSpecificRules = `${
       part && part !== 'tout' ? `- Focus prioritaire sur la section : ${part.replace(/_/g, ' ')}.\n` : ''
     }- **IMPÉRATIF QUESTION DIRECTE** : L'utilisateur a demandé : "${questionOrSubject}". Tu DOIS répondre directement et sans ambiguïté à cette question dès la section "## Réponse Directe à la Question" tout en haut, puis y revenir dans la "## Synthèse Finale & Conclusion Pratique".
-- **EXPLOITATION MULTI-SOURCES (${bundle.scrapedPages?.length || 0} articles croisés)** : Ne te limite JAMAIS à un seul article si plusieurs sources sont fournies ci-dessus ; croise et cite explicitement les apports de TOUS les articles pertinents.
+- **EXPLOITATION BI-SOURCE (WOL.JW.ORG + JW.ORG — ${bundle.scrapedPages?.length || 0} articles${bundle.groundedSummary ? ' + résultats jw.org' : ''})** : Croise obligatoirement les apports des articles scrappés sur wol.jw.org ET des résultats issus de jw.org (${bundle.jwSearchUrl || 'jw.org/fr/rechercher/'}), en citant explicitement chaque source pertinente.
 - **Médias demandés** :${
       missingRequestedImages || missingRequestedVideos
         ? ` Certains médias cochés (${[
@@ -531,7 +531,7 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       (bundle.groundedSummary && bundle.groundedSummary.length > 300)
     );
     const needsTools = Boolean(
-      (bundle.needsUrlContextInGeneration && !hasLocalOrGrounded && bundle.urls.length === 0) ||
+      (!hasLocalOrGrounded && (!isDirectUrlOnly || bundle.needsUrlContextInGeneration)) ||
         missingRequestedImages ||
         missingRequestedVideos
     );
@@ -614,6 +614,20 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
         text: fullText,
         title: themeTitle,
         aiExplanation: fullText,
+        ...(body.debug
+          ? {
+              debug: {
+                diagnostic: bundle.diagnostic,
+                hasJwOrgResults: bundle.hasJwOrgResults,
+                jwSearchUrl: bundle.jwSearchUrl,
+                jwSearchError: bundle.jwSearchError || null,
+                groundedSummaryLen: bundle.groundedSummary?.length || 0,
+                groundedSummaryPreview: (bundle.groundedSummary || '').slice(0, 400),
+                urlsCount: bundle.urls?.length || 0,
+                urls: bundle.urls,
+              },
+            }
+          : {}),
       });
     }
 

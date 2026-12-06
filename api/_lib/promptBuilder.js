@@ -101,8 +101,9 @@ export function buildCompactScrapedBundle(bundle = null) {
 
   return {
     ...bundle,
+    jwSearchUrl: bundle.jwSearchUrl || '',
     combinedText: compactCombined,
-    groundedSummary: bundle.groundedSummary ? String(bundle.groundedSummary).substring(0, 2200) : '',
+    groundedSummary: bundle.groundedSummary ? String(bundle.groundedSummary).substring(0, 2400) : '',
     images: Array.isArray(bundle.images) ? bundle.images.slice(0, 4) : [],
     videos: Array.isArray(bundle.videos) ? bundle.videos.slice(0, 4) : [],
     relatedArticles: Array.isArray(bundle.relatedArticles) ? bundle.relatedArticles.slice(0, 4) : [],
@@ -126,13 +127,25 @@ export function buildUltraStructuredTemplate({
   ministryExpandedFormat = false,
 }) {
   const siteCfg = getSiteConfig(lang);
-  const urlList = scrapedBundle?.urls?.length > 0 ? scrapedBundle.urls.join('\n- ') : `${siteCfg.wolHome}\n- ${siteCfg.jwSearchBase}`;
+  const baseUrls = scrapedBundle?.urls?.length > 0 ? scrapedBundle.urls : [siteCfg.wolHome, siteCfg.jwSearchBase];
+  const mergedTargetUrls =
+    searchSynthesisMode && scrapedBundle?.jwSearchUrl && !baseUrls.includes(scrapedBundle.jwSearchUrl)
+      ? [...baseUrls, scrapedBundle.jwSearchUrl]
+      : baseUrls;
+  const urlList = mergedTargetUrls.join('\n- ');
 
-  const sourceContext = scrapedBundle?.combinedText
-    ? `CONTENU RÉEL SCRAPPÉ (SOURCES MULTIPLES PRIORITAIRES) :\n"""\n${scrapedBundle.combinedText}\n"""`
-    : scrapedBundle?.groundedSummary
-      ? `CONTEXTE DE RECHERCHE GROUNDED (WOL / JW.ORG) :\n"""\n${scrapedBundle.groundedSummary}\n"""`
-      : '';
+  const contextBlocks = [];
+  if (scrapedBundle?.combinedText) {
+    contextBlocks.push(
+      `CONTENU RÉEL SCRAPPÉ (WOL.JW.ORG & ARTICLES RÉCONCILIÉS) :\n"""\n${scrapedBundle.combinedText}\n"""`
+    );
+  }
+  if (scrapedBundle?.groundedSummary) {
+    contextBlocks.push(
+      `RÉSULTATS COMPLÉMENTAIRES JW.ORG (SITE:JW.ORG / RECHERCHE JW.ORG) :\n"""\n${scrapedBundle.groundedSummary}\n"""`
+    );
+  }
+  const sourceContext = contextBlocks.join('\n\n');
 
   const pillarHierarchyBlock = ministryExpandedFormat
     ? `   Respecte scrupuleusement cette hiérarchie exacte POUR CHAQUE QUESTION :
@@ -161,9 +174,9 @@ export function buildUltraStructuredTemplate({
    > - **Réponse Clé :** ...
    > - **Verset Clé :** ...
    > - **Sources Croisées :** ...
-5. **## Tableau Synthétique Multi-Sources** : Un tableau Markdown comparant l'ensemble des sources consultées (\`| Source / Article | Verset Clé | Apport Direct à la Question |\`).
+5. **## Tableau Synthétique Multi-Sources** : Un tableau Markdown comparant l'ensemble des sources consultées sur wol.jw.org et jw.org (\`| Source / Article (WOL ou JW.ORG) | Verset Clé | Apport Direct à la Question |\`).
 6. **## Analyse Détaillée par Source & Modèle à 3 Piliers** :
-   Traite CHAQUE article/axe pertinent issu des multiples sources scrappées en respectant scrupuleusement cette hiérarchie avec le marqueur \`o\` :
+   Traite CHAQUE article/axe pertinent issu des deux sources (articles scrappés sur wol.jw.org ET résultats jw.org) en respectant scrupuleusement cette hiérarchie avec le marqueur \`o\` :
    o **Réponses (Informations Clés) :**
      - *[Réponse doctrinale exacte tirée des sources, INTÉGRALEMENT EN ITALIQUE avec les **mots-clés importants en gras**.]*
    o **Commentaires :**
@@ -172,8 +185,8 @@ export function buildUltraStructuredTemplate({
      - [Application concrète et personnelle au quotidien.]
 7. **## Images & Analyse Visuelle Détaillée** (si Images demandées ou disponibles) : Affiche chaque image réelle (\`![Légende](url)\`) suivie de son analyse visuelle et spirituelle.
 8. **## Vidéos & Accompagnements Officiels** : Regroupe les vidéos JW.org (avec titre, lien cliquable et durée), articles complémentaires et versets clés.
-9. **## Synthèse Finale & Conclusion Pratique** : Rédige une synthèse finale structurée et complète qui croise l'ensemble des articles étudiés pour offrir une réponse définitive, mémorable et actionnable à la question posée, suivie d'un encadré \`>\` récapitulatif.
-10. **Sources** : Liste toutes les URLs réelles consultées.`
+9. **## Synthèse Finale & Conclusion Pratique** : Rédige une synthèse finale structurée et complète qui croise l'ensemble des articles étudiés sur wol.jw.org et jw.org pour offrir une réponse définitive, mémorable et actionnable à la question posée, suivie d'un encadré \`>\` récapitulatif.
+10. **Sources** : Liste toutes les URLs réelles consultées sur wol.jw.org et jw.org en conservant leurs paramètres complets exacts (sans tronquer \`&link=...\`).`
     : `FORMAT ULTRA-STRUCTURÉ OBLIGATOIRE (MARKDOWN GFM STRICT, ZÉRO BALISE HTML) :
 ${
   includeTopTitleAndDate
