@@ -7,6 +7,8 @@ import {
   withRetryAndFallback,
   isQuotaError,
   isTransientError,
+  isGoogleSearchGroundingInCooldown,
+  markGoogleSearchGroundingCooldown,
   getErrorHttpStatus,
   formatGeminiUserError,
 } from './_lib/geminiClient.js';
@@ -449,7 +451,7 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
     }
 
     const prompt = buildPromptVariant(false);
-    const tools = needsLiveTools ? [{ googleSearch: {} }] : undefined;
+    const tools = needsLiveTools && !isGoogleSearchGroundingInCooldown() ? [{ googleSearch: {} }] : undefined;
 
     if (body.preferJson) {
       const compactPrompt = () => buildPromptVariant(true);
@@ -479,6 +481,7 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
               });
             } catch (toolErr) {
               if (!isQuotaError(toolErr) && !isTransientError(toolErr)) throw toolErr;
+              if (isQuotaError(toolErr)) markGoogleSearchGroundingCooldown(600);
               return withRetryAndFallback(
                 () =>
                   ai.models.generateContent({
@@ -569,6 +572,7 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
           if (!isQuotaError(toolErr) && !isTransientError(toolErr)) {
             throw toolErr;
           }
+          if (isQuotaError(toolErr)) markGoogleSearchGroundingCooldown(600);
           stream = await withRetryAndFallback(
             () =>
               ai.models.generateContentStream({

@@ -11,6 +11,8 @@ import {
   isQuotaError,
   isTransientError,
   isAuthOrConfigError,
+  isGoogleSearchGroundingInCooldown,
+  markGoogleSearchGroundingCooldown,
   getErrorHttpStatus,
   formatGeminiUserError,
   runCoalesced,
@@ -366,7 +368,7 @@ URL: [URL exacte sur wol.jw.org ou jw.org]
 CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bibliques]`;
 
       let unifiedRes;
-      if (directUrls.length === 0) {
+      if (directUrls.length === 0 && !isGoogleSearchGroundingInCooldown()) {
         try {
           unifiedRes = await runCoalesced(`unified-preview:${previewCacheKey}`, () =>
             ai.models.generateContent({
@@ -376,7 +378,9 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
             })
           );
         } catch (toolErr) {
-          if (!isQuotaError(toolErr) && !isTransientError(toolErr)) {
+          if (isQuotaError(toolErr)) {
+            markGoogleSearchGroundingCooldown(600);
+          } else if (!isTransientError(toolErr)) {
             const { httpCode } = (() => {
               try {
                 return { httpCode: Number(toolErr?.status || 0) };
@@ -531,9 +535,10 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       (bundle.groundedSummary && bundle.groundedSummary.length > 300)
     );
     const needsTools = Boolean(
-      (!hasLocalOrGrounded && (!isDirectUrlOnly || bundle.needsUrlContextInGeneration)) ||
-        missingRequestedImages ||
-        missingRequestedVideos
+      !isGoogleSearchGroundingInCooldown() &&
+        ((!hasLocalOrGrounded && (!isDirectUrlOnly || bundle.needsUrlContextInGeneration)) ||
+          missingRequestedImages ||
+          missingRequestedVideos)
     );
 
     const tools = needsTools ? [{ googleSearch: {} }] : undefined;
@@ -576,6 +581,7 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
               );
             } catch (toolErr) {
               if (!isQuotaError(toolErr) && !isTransientError(toolErr)) throw toolErr;
+              if (isQuotaError(toolErr)) markGoogleSearchGroundingCooldown(600);
               return withRetryAndFallback(
                 () =>
                   ai.models.generateContent({
@@ -614,20 +620,6 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
         text: fullText,
         title: themeTitle,
         aiExplanation: fullText,
-        ...(body.debug
-          ? {
-              debug: {
-                diagnostic: bundle.diagnostic,
-                hasJwOrgResults: bundle.hasJwOrgResults,
-                jwSearchUrl: bundle.jwSearchUrl,
-                jwSearchError: bundle.jwSearchError || null,
-                groundedSummaryLen: bundle.groundedSummary?.length || 0,
-                groundedSummaryPreview: (bundle.groundedSummary || '').slice(0, 400),
-                urlsCount: bundle.urls?.length || 0,
-                urls: bundle.urls,
-              },
-            }
-          : {}),
       });
     }
 
@@ -685,6 +677,7 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
           if (!isQuotaError(toolErr) && !isTransientError(toolErr)) {
             throw toolErr;
           }
+          if (isQuotaError(toolErr)) markGoogleSearchGroundingCooldown(600);
           stream = await withRetryAndFallback(
             () =>
               ai.models.generateContentStream({

@@ -195,6 +195,16 @@ export function setInMemoryCache(key, value, ttlSeconds = 3600) {
   });
 }
 
+const GOOGLE_SEARCH_COOLDOWN_KEY = 'grounding:googleSearch:cooldown';
+
+export function isGoogleSearchGroundingInCooldown() {
+  return Boolean(getFromMemoryCache(GOOGLE_SEARCH_COOLDOWN_KEY));
+}
+
+export function markGoogleSearchGroundingCooldown(ttlSeconds = 600) {
+  setInMemoryCache(GOOGLE_SEARCH_COOLDOWN_KEY, true, ttlSeconds);
+}
+
 export async function getCachedValue(key) {
   const mem = getFromMemoryCache(key);
   if (mem !== null) return mem;

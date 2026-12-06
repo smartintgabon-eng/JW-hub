@@ -8,8 +8,11 @@ import {
   buildModelConfig,
   getCachedValue,
   setCachedValue,
-  withRetryAndFallback,
+  isQuotaError,
+  isTransientError,
   isAuthOrConfigError,
+  isGoogleSearchGroundingInCooldown,
+  markGoogleSearchGroundingCooldown,
   runCoalesced,
 } from './geminiClient.js';
 
@@ -1504,39 +1507,54 @@ Fournis une synthèse factuelle détaillée tirée des résultats jw.org (explic
     searchMediatorVideos(cleanQ, lang, 4).catch(() => []),
   ]);
 
-  const tier3Promise = ai
-    ? runCoalesced(`grounding:jworg:${cleanQ.toLowerCase()}:${lang}`, () =>
-        withRetryAndFallback(
-          () =>
-            ai.models.generateContent({
+  const tier3Promise =
+    ai && !isGoogleSearchGroundingInCooldown()
+      ? runCoalesced(`grounding:jworg:${cleanQ.toLowerCase()}:${lang}`, async () => {
+          try {
+            return await ai.models.generateContent({
               model: PRIMARY_FLASH_MODEL,
               contents: searchPrompt,
               config: buildModelConfig(PRIMARY_FLASH_MODEL, {
                 tools: [{ googleSearch: {} }],
               }),
-            }),
-          () =>
-            ai.models.generateContent({
-              model: FALLBACK_FLASH_MODEL,
-              contents: searchPrompt,
-              config: buildModelConfig(FALLBACK_FLASH_MODEL, {
-                tools: [{ googleSearch: {} }],
-              }),
-            }),
-          { retries: 1 }
-        )
-      ).catch((err) => {
-        result.error = err?.message || String(err);
-        console.log('JW.org Google Search grounding skipped:', result.error);
-        if (isAuthOrConfigError(err)) {
-          const httpCode = Number(err?.status || 0);
-          if (httpCode === 401 || httpCode === 403) {
-            result.fatalError = err;
+            });
+          } catch (primaryErr) {
+            if (isQuotaError(primaryErr)) {
+              markGoogleSearchGroundingCooldown(600);
+              return null;
+            }
+            if (isTransientError(primaryErr)) {
+              try {
+                return await ai.models.generateContent({
+                  model: FALLBACK_FLASH_MODEL,
+                  contents: searchPrompt,
+                  config: buildModelConfig(FALLBACK_FLASH_MODEL, {
+                    tools: [{ googleSearch: {} }],
+                  }),
+                });
+              } catch (fallbackErr) {
+                if (isQuotaError(fallbackErr)) {
+                  markGoogleSearchGroundingCooldown(600);
+                }
+                return null;
+              }
+            }
+            throw primaryErr;
           }
-        }
-        return null;
-      })
-    : Promise.resolve(null);
+        }).catch((err) => {
+          if (isQuotaError(err)) {
+            markGoogleSearchGroundingCooldown(600);
+            return null;
+          }
+          if (isAuthOrConfigError(err)) {
+            const httpCode = Number(err?.status || 0);
+            if (httpCode === 401 || httpCode === 403) {
+              result.fatalError = err;
+            }
+          }
+          return null;
+        })
+      : Promise.resolve(null);
 
   const [[jwWebMirrors, mediatorHits], searchRes] = await Promise.all([tier2Promise, tier3Promise]);
 
