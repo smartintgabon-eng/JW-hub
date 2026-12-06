@@ -11,8 +11,6 @@ import {
   isQuotaError,
   isTransientError,
   isAuthOrConfigError,
-  isGoogleSearchGroundingInCooldown,
-  markGoogleSearchGroundingCooldown,
   runCoalesced,
 } from './geminiClient.js';
 
@@ -1368,6 +1366,11 @@ function scoreWolCandidate(title = '', href = '', query = '', expectedPub = '', 
     }
   }
 
+  // Deprioritize /wol/dx/ cross-reference index stubs so full articles win search slots
+  if (href.includes('/wol/dx/')) {
+    score -= 45;
+  }
+
   return score;
 }
 
@@ -1507,54 +1510,42 @@ Fournis une synthèse factuelle détaillée tirée des résultats jw.org (explic
     searchMediatorVideos(cleanQ, lang, 4).catch(() => []),
   ]);
 
-  const tier3Promise =
-    ai && !isGoogleSearchGroundingInCooldown()
-      ? runCoalesced(`grounding:jworg:${cleanQ.toLowerCase()}:${lang}`, async () => {
-          try {
-            return await ai.models.generateContent({
-              model: PRIMARY_FLASH_MODEL,
-              contents: searchPrompt,
-              config: buildModelConfig(PRIMARY_FLASH_MODEL, {
-                tools: [{ googleSearch: {} }],
-              }),
-            });
-          } catch (primaryErr) {
-            if (isQuotaError(primaryErr)) {
-              markGoogleSearchGroundingCooldown(600);
+  const tier3Promise = ai
+    ? runCoalesced(`grounding:jworg:${cleanQ.toLowerCase()}:${lang}`, async () => {
+        try {
+          return await ai.models.generateContent({
+            model: PRIMARY_FLASH_MODEL,
+            contents: searchPrompt,
+            config: buildModelConfig(PRIMARY_FLASH_MODEL, {
+              tools: [{ googleSearch: {} }],
+            }),
+          });
+        } catch (primaryErr) {
+          if (isQuotaError(primaryErr) || isTransientError(primaryErr)) {
+            try {
+              return await ai.models.generateContent({
+                model: FALLBACK_FLASH_MODEL,
+                contents: searchPrompt,
+                config: buildModelConfig(FALLBACK_FLASH_MODEL, {
+                  tools: [{ googleSearch: {} }],
+                }),
+              });
+            } catch {
               return null;
             }
-            if (isTransientError(primaryErr)) {
-              try {
-                return await ai.models.generateContent({
-                  model: FALLBACK_FLASH_MODEL,
-                  contents: searchPrompt,
-                  config: buildModelConfig(FALLBACK_FLASH_MODEL, {
-                    tools: [{ googleSearch: {} }],
-                  }),
-                });
-              } catch (fallbackErr) {
-                if (isQuotaError(fallbackErr)) {
-                  markGoogleSearchGroundingCooldown(600);
-                }
-                return null;
-              }
-            }
-            throw primaryErr;
           }
-        }).catch((err) => {
-          if (isQuotaError(err)) {
-            markGoogleSearchGroundingCooldown(600);
-            return null;
+          throw primaryErr;
+        }
+      }).catch((err) => {
+        if (isAuthOrConfigError(err)) {
+          const httpCode = Number(err?.status || 0);
+          if (httpCode === 401 || httpCode === 403) {
+            result.fatalError = err;
           }
-          if (isAuthOrConfigError(err)) {
-            const httpCode = Number(err?.status || 0);
-            if (httpCode === 401 || httpCode === 403) {
-              result.fatalError = err;
-            }
-          }
-          return null;
-        })
-      : Promise.resolve(null);
+        }
+        return null;
+      })
+    : Promise.resolve(null);
 
   const [[jwWebMirrors, mediatorHits], searchRes] = await Promise.all([tier2Promise, tier3Promise]);
 
@@ -1572,7 +1563,7 @@ Fournis une synthèse factuelle détaillée tirée des résultats jw.org (explic
       const finderUrl = `https://www.jw.org/finder?docID=${docMatch[1]}&prefer=content&wtlocale=${cfg.mediatorLang}`;
       jwFinderUrls.push(finderUrl);
       result.relatedArticles.push({
-        title: `Article JW.ORG (docID ${docMatch[1]})`,
+        title: `Article biblique (${docMatch[1]})`,
         url: finderUrl,
       });
     }
@@ -1581,7 +1572,7 @@ Fournis une synthèse factuelle détaillée tirée des résultats jw.org (explic
   for (const mv of mediatorHits) {
     if (mv?.url) {
       result.relatedArticles.push({ title: mv.title, url: mv.url });
-      tier2Notes.push(`- Vidéo/Média JW.ORG : "${mv.title}"${mv.duration ? ` (${mv.duration})` : ''} — ${mv.url}${mv.description ? ` : ${mv.description}` : ''}`);
+      tier2Notes.push(`- Vidéo : "${mv.title}"${mv.duration ? ` (${mv.duration})` : ''} — ${mv.url}${mv.description ? ` : ${mv.description}` : ''}`);
     }
   }
 
@@ -1616,7 +1607,7 @@ Fournis une synthèse factuelle détaillée tirée des résultats jw.org (explic
 
   if (jwFinderUrls.length > 0) {
     tier2Notes.push(
-      `Articles officiels JW.ORG identifiés via la série web (Questions bibliques / Que veulent dire ces versets) :\n${jwFinderUrls
+      `Articles complémentaires (Questions bibliques / Que veulent dire ces versets) :\n${jwFinderUrls
         .map((u) => `- ${u}`)
         .join('\n')}`
     );
@@ -1712,14 +1703,19 @@ export async function searchAndScrapeJW({
   const shouldRunSiteSearch =
     cleanQuery && (discoveredUrls.length === 0 || multiSourceSearch);
 
+  let jwPoolUrlSet = new Set();
+
   if (shouldRunSiteSearch) {
-    const searchCacheKey = `jwsearch:v8:${cleanQuery.toLowerCase()}:${lang}:${inferredExpectedPub || 'any'}:${multiSourceSearch ? 'bi' : 'std'}:${maxScrapePages}`;
+    const searchCacheKey = `jwsearch:v9:${cleanQuery.toLowerCase()}:${lang}:${inferredExpectedPub || 'any'}:${multiSourceSearch ? 'bi' : 'std'}:${maxScrapePages}`;
     const cachedSearch = await getCachedValue(searchCacheKey);
     if (cachedSearch && (cachedSearch.urls?.length > 0 || cachedSearch.groundedSummary)) {
       discoveredUrls = [...new Set([...discoveredUrls, ...(cachedSearch.urls || [])])].slice(
         0,
-        Math.max(maxScrapePages, 7)
+        Math.max(maxScrapePages, 8)
       );
+      if (Array.isArray(cachedSearch.jwPoolUrls)) {
+        jwPoolUrlSet = new Set(cachedSearch.jwPoolUrls);
+      }
       if (!bundle.groundedSummary && cachedSearch.groundedSummary) {
         bundle.groundedSummary = cachedSearch.groundedSummary;
       }
@@ -1736,7 +1732,7 @@ export async function searchAndScrapeJW({
         tryDirectHttpSiteSearch(
           cleanQuery,
           lang,
-          Math.max(maxScrapePages, 6),
+          Math.max(maxScrapePages, 8),
           { expectedPub: inferredExpectedPub }
         ),
         multiSourceSearch && !skipAiGrounding
@@ -1745,9 +1741,6 @@ export async function searchAndScrapeJW({
       ]);
 
       let jwFoundUrls = jwSearchOutcome?.jwUrls || [];
-      if (jwSearchOutcome?.error) {
-        bundle.jwSearchError = jwSearchOutcome.error;
-      }
       if (jwSearchOutcome?.fatalError) {
         bundle.fatalError = jwSearchOutcome.fatalError;
         return bundle;
@@ -1780,21 +1773,42 @@ export async function searchAndScrapeJW({
         }
       }
 
-      // Interleave top WOL URLs and top JW.ORG URLs so both sources are represented inside maxScrapePages
+      // Strict 50/50 source balance: reserve distinct Pool A (WOL library articles) and Pool B (JW.ORG articles)
+      const isWebSeriesWolUrl = (u = '') => /\/wol\/[dl]\/r\d+\/lp-[fes]\/50\d{6,}/i.test(u);
+      const targetCap = Math.max(maxScrapePages, 8);
+      const halfCap = Math.max(2, Math.floor(targetCap / 2));
+
+      const pureWolCandidates = wolFoundUrls.filter((u) => !isWebSeriesWolUrl(u));
+      const fallbackWolCandidates = wolFoundUrls.filter((u) => isWebSeriesWolUrl(u));
+      const orderedWolCandidates = [...pureWolCandidates, ...fallbackWolCandidates];
+
+      const wolSelected = orderedWolCandidates.slice(0, halfCap);
+      const wolSelectedSet = new Set(wolSelected);
+      const jwUniqueCandidates = jwFoundUrls.filter((u) => !wolSelectedSet.has(u));
+      const jwSelected = jwUniqueCandidates.slice(0, halfCap);
+      jwPoolUrlSet = new Set(jwSelected);
+
+      // Interleave 1-to-1 and backfill remaining slots equally if one pool had fewer items
       const mergedUrls = [...discoveredUrls];
-      const maxLen = Math.max(wolFoundUrls.length, jwFoundUrls.length);
+      const maxLen = Math.max(wolSelected.length, jwSelected.length);
       for (let i = 0; i < maxLen; i++) {
-        if (wolFoundUrls[i]) mergedUrls.push(wolFoundUrls[i]);
-        if (jwFoundUrls[i]) mergedUrls.push(jwFoundUrls[i]);
+        if (wolSelected[i]) mergedUrls.push(wolSelected[i]);
+        if (jwSelected[i]) mergedUrls.push(jwSelected[i]);
+      }
+      const remainingExtras = [...orderedWolCandidates.slice(halfCap), ...jwUniqueCandidates.slice(halfCap)];
+      for (const extra of remainingExtras) {
+        if (mergedUrls.length >= targetCap) break;
+        if (!mergedUrls.includes(extra)) mergedUrls.push(extra);
       }
 
-      discoveredUrls = [...new Set(mergedUrls)].slice(0, Math.max(maxScrapePages, 7));
+      discoveredUrls = [...new Set(mergedUrls)].slice(0, targetCap);
 
       if (discoveredUrls.length > 0 || bundle.groundedSummary) {
         await setCachedValue(
           searchCacheKey,
           {
             urls: discoveredUrls,
+            jwPoolUrls: [...jwPoolUrlSet],
             groundedSummary: bundle.groundedSummary,
             relatedArticles: bundle.relatedArticles.slice(0, 8),
             hasJwOrgResults: bundle.hasJwOrgResults,
@@ -1817,6 +1831,7 @@ export async function searchAndScrapeJW({
     const wafSlots = [];
     scrapeResults.forEach((p, idx) => {
       if (p.scrapedOk) {
+        p.sourcePool = jwPoolUrlSet.has(targetUrls[idx]) ? 'jw' : 'wol';
         slotPages[idx].push(p);
       } else if (p.wafBlocked) {
         wafSlots.push({ idx, page: p });
@@ -1872,6 +1887,7 @@ export async function searchAndScrapeJW({
           for (const wr of wolResults) {
             if (wr.scrapedOk && !existingWolSet.has(wr.url)) {
               existingWolSet.add(wr.url);
+              wr.sourcePool = jwPoolUrlSet.has(wafPage.url) ? 'jw' : 'wol';
               slotPages[idx].push(wr);
               addedWolUrls.push(wr.url);
             }
@@ -1880,7 +1896,7 @@ export async function searchAndScrapeJW({
       }
 
       if (addedWolUrls.length > 0) {
-        bundle.urls = [...new Set([...discoveredUrls, ...addedWolUrls])].slice(0, 8);
+        bundle.urls = [...new Set([...discoveredUrls, ...addedWolUrls])].slice(0, Math.max(maxScrapePages, 8));
       }
     }
 
@@ -1890,16 +1906,35 @@ export async function searchAndScrapeJW({
       const totalBudget = multiSourceSearch
         ? deepScraping
           ? 24000
-          : 18000
+          : 20000
         : prioritizeStudySubLinks || deepScraping
           ? 55000
           : 14000;
-      const perPageBudget = Math.max(3500, Math.floor(totalBudget / okPages.length));
 
-      bundle.combinedText = okPages
-        .map((p) => `### SOURCE : ${p.title || p.url} (${p.url})\n${p.text.substring(0, perPageBudget)}`)
-        .join('\n\n---\n\n')
-        .substring(0, totalBudget);
+      if (multiSourceSearch) {
+        const wolPages = okPages.filter((p) => p.sourcePool !== 'jw');
+        const jwPages = okPages.filter((p) => p.sourcePool === 'jw');
+        const halfBudget = Math.floor(totalBudget / 2);
+        const wolPerPage = wolPages.length > 0 ? Math.max(2200, Math.floor(halfBudget / wolPages.length)) : 0;
+        const jwPerPage = jwPages.length > 0 ? Math.max(2200, Math.floor(halfBudget / jwPages.length)) : 0;
+
+        const wolText = wolPages
+          .map((p) => `### PUBLICATION [ENSEMBLE A] : ${p.title || 'Article'} (${p.url})\n${p.text.substring(0, wolPerPage)}`)
+          .join('\n\n---\n\n')
+          .substring(0, jwPages.length > 0 ? halfBudget : totalBudget);
+        const jwText = jwPages
+          .map((p) => `### PUBLICATION [ENSEMBLE B] : ${p.title || 'Article'} (${p.url})\n${p.text.substring(0, jwPerPage)}`)
+          .join('\n\n---\n\n')
+          .substring(0, wolPages.length > 0 ? halfBudget : totalBudget);
+
+        bundle.combinedText = [wolText, jwText].filter(Boolean).join('\n\n===\n\n');
+      } else {
+        const perPageBudget = Math.max(3500, Math.floor(totalBudget / okPages.length));
+        bundle.combinedText = okPages
+          .map((p) => `### SOURCE : ${p.title || p.url} (${p.url})\n${p.text.substring(0, perPageBudget)}`)
+          .join('\n\n---\n\n')
+          .substring(0, totalBudget);
+      }
 
       for (const p of okPages) {
         bundle.images.push(...p.images);
@@ -1912,16 +1947,14 @@ export async function searchAndScrapeJW({
       }
 
       bundle.diagnostic = multiSourceSearch
-        ? bundle.hasJwOrgResults
-          ? `Diagnostic : [Synthèse Bi-Source (WOL + JW.ORG : ${okPages.length} articles)]`
-          : `Diagnostic : [Synthèse Multi-Sources (${okPages.length} articles WOL)]`
+        ? `Diagnostic : [Synthèse Biblique Multi-Sources (${okPages.length} articles)]`
         : allDirectUrls.length > 0
-          ? 'Diagnostic : [Lien Direct + Scraping WOL]'
+          ? 'Diagnostic : [Lien Direct + Scraping]'
           : usedCache
-            ? 'Diagnostic : [Cache + Scraping WOL]'
-            : 'Diagnostic : [Recherche WOL HTTP 200 + Scraping]';
+            ? 'Diagnostic : [Cache + Scraping]'
+            : 'Diagnostic : [Recherche & Scraping]';
     } else if (bundle.groundedSummary && multiSourceSearch) {
-      bundle.diagnostic = 'Diagnostic : [Recherche JW.ORG Ciblée (site:jw.org)]';
+      bundle.diagnostic = 'Diagnostic : [Synthèse Biblique Ciblée]';
     } else if (bundle.publicationInfo) {
       // Pub-media API already resolved exact issue name, date, image, and article list!
       const artListText = (bundle.publicationInfo.articles || [])
@@ -1930,12 +1963,12 @@ export async function searchAndScrapeJW({
       bundle.groundedSummary = `Publication officielle : ${bundle.publicationInfo.publicationLabel}\n${
         bundle.publicationInfo.matchedTitle ? `Article ciblé : ${bundle.publicationInfo.matchedTitle}\n` : ''
       }${artListText ? `Articles / Semaines du numéro :\n${artListText}` : ''}`.trim();
-      bundle.diagnostic = 'Diagnostic : [Lien Direct + Métadonnées JW.ORG]';
+      bundle.diagnostic = 'Diagnostic : [Lien Direct + Métadonnées]';
     } else if (wafSlots.length > 0) {
       bundle.needsUrlContextInGeneration = true;
       bundle.diagnostic = allDirectUrls.length > 0
-        ? 'Diagnostic : [Lien Direct JW.ORG]'
-        : 'Diagnostic : [Recherche WOL/JW]';
+        ? 'Diagnostic : [Lien Direct]'
+        : 'Diagnostic : [Recherche]';
     }
   }
 

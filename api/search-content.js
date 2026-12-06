@@ -11,8 +11,6 @@ import {
   isQuotaError,
   isTransientError,
   isAuthOrConfigError,
-  isGoogleSearchGroundingInCooldown,
-  markGoogleSearchGroundingCooldown,
   getErrorHttpStatus,
   formatGeminiUserError,
   runCoalesced,
@@ -368,7 +366,7 @@ URL: [URL exacte sur wol.jw.org ou jw.org]
 CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bibliques]`;
 
       let unifiedRes;
-      if (directUrls.length === 0 && !isGoogleSearchGroundingInCooldown()) {
+      if (directUrls.length === 0) {
         try {
           unifiedRes = await runCoalesced(`unified-preview:${previewCacheKey}`, () =>
             ai.models.generateContent({
@@ -378,9 +376,7 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
             })
           );
         } catch (toolErr) {
-          if (isQuotaError(toolErr)) {
-            markGoogleSearchGroundingCooldown(600);
-          } else if (!isTransientError(toolErr)) {
+          if (!isQuotaError(toolErr) && !isTransientError(toolErr)) {
             const { httpCode } = (() => {
               try {
                 return { httpCode: Number(toolErr?.status || 0) };
@@ -452,7 +448,7 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       contentOptions,
       deepScraping,
       skipSubLinks: !deepScraping && !isDirectUrlOnly,
-      maxScrapePages: isDirectUrlOnly ? 2 : 7,
+      maxScrapePages: isDirectUrlOnly ? 2 : 8,
       skipAiGrounding: false,
       multiSourceSearch: !isDirectUrlOnly,
     });
@@ -479,6 +475,7 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       contentOptions,
       scrapedBundle: bundle,
       articleReferences,
+      hideBodyUrls: !isDirectUrlOnly,
     });
 
     const missingRequestedImages =
@@ -489,7 +486,8 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
     const modeSpecificRules = `${
       part && part !== 'tout' ? `- Focus prioritaire sur la section : ${part.replace(/_/g, ' ')}.\n` : ''
     }- **IMPÉRATIF QUESTION DIRECTE** : L'utilisateur a demandé : "${questionOrSubject}". Tu DOIS répondre directement et sans ambiguïté à cette question dès la section "## Réponse Directe à la Question" tout en haut, puis y revenir dans la "## Synthèse Finale & Conclusion Pratique".
-- **EXPLOITATION BI-SOURCE (WOL.JW.ORG + JW.ORG — ${bundle.scrapedPages?.length || 0} articles${bundle.groundedSummary ? ' + résultats jw.org' : ''})** : Croise obligatoirement les apports des articles scrappés sur wol.jw.org ET des résultats issus de jw.org (${bundle.jwSearchUrl || 'jw.org/fr/rechercher/'}), en citant explicitement chaque source pertinente.
+- **EXPLOITATION ÉQUILIBRÉE 50/50 (${bundle.scrapedPages?.length || 0} publications croisées)** : Accorde exactement la même importance aux articles de l'ENSEMBLE A et à ceux de l'ENSEMBLE B, en citant uniquement leurs titres de publications/articles et leurs versets bibliques.
+- **ZÉRO MENTION DE SITES WEB** : N'écris JAMAIS « wol.jw.org », « jw.org », « JW.ORG », « WOL » ou « ces sites » dans la Réponse Directe, le Tableau, l'Analyse Détaillée ou la Synthèse Finale (ni ailleurs dans le corps du texte). Réserve les URLs exclusivement à la section finale \`## Sources\`.
 - **Médias demandés** :${
       missingRequestedImages || missingRequestedVideos
         ? ` Certains médias cochés (${[
@@ -497,8 +495,8 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
             missingRequestedVideos ? 'Vidéos' : '',
           ]
             .filter(Boolean)
-            .join(' & ')}) n'étaient pas présents dans les pages locales : utilise Google Search sur site:jw.org et site:wol.jw.org pour trouver et citer les vraies ressources officielles correspondantes.`
-        : ' Intègre fidèlement toutes les images et vidéos officielles extraites ci-dessus.'
+            .join(' & ')}) n'étaient pas présents localement : repère et cite les vraies ressources officielles correspondantes (sans mentionner de nom de site web dans le corps du texte).`
+        : ' Intègre fidèlement toutes les images et vidéos officielles extraites ci-dessus sans nommer de site web dans le texte.'
     }`;
 
     const buildPromptVariant = (compact = false) => {
@@ -508,11 +506,12 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
             contentOptions,
             scrapedBundle: targetBundle,
             articleReferences,
+            hideBodyUrls: !isDirectUrlOnly,
           })
         : contentInclusionBlock;
       return buildUltraStructuredTemplate({
         roleInstruction:
-          "Tu es un assistant expert d'étude biblique basé exclusivement sur les publications officielles des Témoins de Jéhovah (wol.jw.org et jw.org).",
+          "Tu es un assistant expert d'étude biblique basé exclusivement sur les publications bibliques officielles fournies dans le contexte ci-dessous.",
         modeTitle: 'Recherche Multi-Sources & Synthèse',
         themeTitle,
         today,
@@ -535,10 +534,9 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       (bundle.groundedSummary && bundle.groundedSummary.length > 300)
     );
     const needsTools = Boolean(
-      !isGoogleSearchGroundingInCooldown() &&
-        ((!hasLocalOrGrounded && (!isDirectUrlOnly || bundle.needsUrlContextInGeneration)) ||
-          missingRequestedImages ||
-          missingRequestedVideos)
+      (!hasLocalOrGrounded && (!isDirectUrlOnly || bundle.needsUrlContextInGeneration)) ||
+        missingRequestedImages ||
+        missingRequestedVideos
     );
 
     const tools = needsTools ? [{ googleSearch: {} }] : undefined;
@@ -581,7 +579,6 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
               );
             } catch (toolErr) {
               if (!isQuotaError(toolErr) && !isTransientError(toolErr)) throw toolErr;
-              if (isQuotaError(toolErr)) markGoogleSearchGroundingCooldown(600);
               return withRetryAndFallback(
                 () =>
                   ai.models.generateContent({
@@ -677,7 +674,6 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
           if (!isQuotaError(toolErr) && !isTransientError(toolErr)) {
             throw toolErr;
           }
-          if (isQuotaError(toolErr)) markGoogleSearchGroundingCooldown(600);
           stream = await withRetryAndFallback(
             () =>
               ai.models.generateContentStream({
