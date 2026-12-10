@@ -3,11 +3,12 @@ import {
   getAiClient,
   PRIMARY_FLASH_MODEL,
   FALLBACK_FLASH_MODEL,
+  SECONDARY_FALLBACK_FLASH_MODEL,
   buildModelConfig,
   withRetryAndFallback,
   isQuotaError,
   isTransientError,
-  getErrorHttpStatus,
+  getSafeProxyHttpStatus,
   formatGeminiUserError,
 } from './_lib/geminiClient.js';
 import { searchAndScrapeJW, normalizeDirectUrls } from './_lib/jwScraper.js';
@@ -19,6 +20,7 @@ import {
   buildMinistrySinglePartPrompt,
   extractWatchtowerBlocks,
   buildWatchtowerChunkPrompts,
+  buildDiscoursePrompt,
 } from './_lib/promptBuilder.js';
 
 async function executeMultiPass({ ai, res, body, promptFactories, footerMarkdown, finalThemeTitle }) {
@@ -38,6 +40,12 @@ async function executeMultiPass({ ai, res, body, promptFactories, footerMarkdown
         }),
       {
         retries: 3,
+        secondaryFallbackFn: () =>
+          ai.models.generateContent({
+            model: SECONDARY_FALLBACK_FLASH_MODEL,
+            contents: promptFactory(false),
+            config: buildModelConfig(SECONDARY_FALLBACK_FLASH_MODEL),
+          }),
         compactPrimaryFn: () =>
           ai.models.generateContent({
             model: PRIMARY_FLASH_MODEL,
@@ -56,7 +64,37 @@ async function executeMultiPass({ ai, res, body, promptFactories, footerMarkdown
       (err) => ({ ok: false, err })
     );
 
-  const passes = promptFactories.map((factory) => runSafeSectionPass(factory));
+  // Pace multi-pass execution (max 2 concurrent requests) to avoid 503/429 spikes while keeping ordered streaming
+  const maxConcurrent = 2;
+  let activeCount = 0;
+  const waitQueue = [];
+  const acquireSlot = async () => {
+    if (activeCount < maxConcurrent) {
+      activeCount++;
+      return;
+    }
+    await new Promise((resolve) => waitQueue.push(resolve));
+    activeCount++;
+  };
+  const releaseSlot = () => {
+    activeCount--;
+    const next = waitQueue.shift();
+    if (next) next();
+  };
+
+  const passes = promptFactories.map((factory, idx) =>
+    (async () => {
+      if (idx > 0) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(idx, 2) * 350));
+      }
+      await acquireSlot();
+      try {
+        return await runSafeSectionPass(factory);
+      } finally {
+        releaseSlot();
+      }
+    })()
+  );
 
   if (body.preferJson) {
     const results = await Promise.all(passes);
@@ -183,7 +221,16 @@ Le thème doit être court (moins de 10 mots) et percutant. Ne renvoie QUE le th
             model: FALLBACK_FLASH_MODEL,
             contents: themePrompt,
             config: buildModelConfig(FALLBACK_FLASH_MODEL),
-          })
+          }),
+        {
+          retries: 3,
+          secondaryFallbackFn: () =>
+            ai.models.generateContent({
+              model: SECONDARY_FALLBACK_FLASH_MODEL,
+              contents: themePrompt,
+              config: buildModelConfig(SECONDARY_FALLBACK_FLASH_MODEL),
+            }),
+        }
       );
 
       const generatedTheme = (themeRes?.text || '').trim();
@@ -251,7 +298,7 @@ Le thème doit être court (moins de 10 mots) et percutant. Ne renvoie QUE le th
       });
 
       if (scrapedBundle?.fatalError) {
-        const status = getErrorHttpStatus(scrapedBundle.fatalError);
+        const status = getSafeProxyHttpStatus(scrapedBundle.fatalError);
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         return res.status(status).send(formatGeminiUserError(scrapedBundle.fatalError));
       }
@@ -290,18 +337,8 @@ Le thème doit être court (moins de 10 mots) et percutant. Ne renvoie QUE le th
 
     if (type === 'DISCOURS') {
       roleInstruction =
-        'Tu es un orateur chrétien expérimenté (Témoin de Jéhovah) préparant un plan détaillé et complet de discours biblique.';
+        'Tu es un orateur chrétien expérimenté (Témoin de Jéhovah) préparant un plan concis suivi du discours biblique complet rédigé.';
       modeTitle = `Discours (${discoursType || 'normal'} — Durée : ${time || 'standard'})`;
-      modeSpecificRules = `DIRECTIVES SPÉCIFIQUES AU DISCOURS :
-- Thème exact : "${theme}" | Durée : ${time || 'standard'} | Type : ${discoursType || 'normal'}.
-- Adapte la densité du contenu exactement à la durée prévue (${time}).
-- Structure le discours avec :
-  1. **Introduction captivante** (question d'accroche, illustration ou fait biblique).
-  2. **Développement en points principaux clairs** : Chaque point principal utilise le Modèle à 3 Piliers (Idée clé/Réponse doctrinale en italique, Explication orale, Application concrète) et s'appuie sur la *Traduction du monde nouveau*.
-  3. **Conclusion motivante** avec appel à l'action.
-${pointsToReinforce?.length ? `- **Points à renforcer pour l'assemblée** : ${Array.isArray(pointsToReinforce) ? pointsToReinforce.join(' ; ') : pointsToReinforce}` : ''}
-${strengths?.length ? `- **Points forts à féliciter** : ${Array.isArray(strengths) ? strengths.join(' ; ') : strengths}` : ''}
-${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}`;
     } else if (type === 'PREDICATION') {
       roleInstruction =
         'Tu es un proclamateur chrétien expérimenté (Témoin de Jéhovah) préparant une présentation de ministère naturelle, chaleureuse et biblique.';
@@ -316,8 +353,12 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
       modeTitle = 'Étude de La Tour de Garde';
       modeSpecificRules = `DIRECTIVES SPÉCIFIQUES À LA TOUR DE GARDE :
 - Repère CHAQUE question numérotée dans l'ordre exact de l'article (ex: 1, 2, 3-4...) sans en sauter aucune.
-- Pour CHAQUE question sans exception, applique le Modèle à 3 Piliers (\`o **Réponses (Informations Clés) :**\` tout en italique avec mots-clés en gras, \`o **Commentaires :**\`, \`o **Applications :**\`).
-- À la fin, réponds à l'encadré **"QUE RÉPONDRAIS-TU ?"** (Révision finale), avec ses réponses en italique et mots-clés en gras.`;
+- Pour CHAQUE question sans exception, applique exactement cet ordre à 4 niveaux :
+  1. \`o **Réponses (Informations Clés) :**\` (entièrement en italique avec mots-clés en gras)
+  2. \`o **Réponse détaillée avec extraits et versets expliqués :**\` (extraits exacts de l'article entre guillemets « ... » + explication claire et détaillée des versets bibliques utilisés)
+  3. \`o **Commentaires :**\` (commentaire oral naturel prêt à main levée)
+  4. \`o **Applications :**\` (application concrète)
+- À la fin, réponds à l'encadré **"QUE RÉPONDRAIS-TU ?"** (Révision finale) avec ce même format exact à 4 niveaux.`;
     } else if (type === 'MINISTRY') {
       roleInstruction =
         'Tu es un assistant expert pour la préparation complète de la réunion "Vie Chrétienne et Ministère" des Témoins de Jéhovah.';
@@ -391,6 +432,22 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
             articleReferences,
           })
         : contentInclusionBlock;
+      if (type === 'DISCOURS') {
+        return buildDiscoursePrompt({
+          themeTitle: finalThemeTitle,
+          today,
+          lang: userLanguage,
+          userPreferences,
+          discoursType,
+          time,
+          pointsToReinforce,
+          strengths,
+          encouragements,
+          scrapedBundle: targetBundle,
+          contentInclusionBlock: inclusion,
+          diagnostic,
+        });
+      }
       return buildUltraStructuredTemplate({
         roleInstruction,
         modeTitle,
@@ -405,6 +462,7 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
         diagnostic,
         includeTopTitleAndDate,
         ministryExpandedFormat: type === 'MINISTRY',
+        studyExpandedFormat: type === 'WATCHTOWER' || type === 'MINISTRY',
       });
     };
 
@@ -455,6 +513,12 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
       const compactPrompt = () => buildPromptVariant(true);
       const retryOpts = {
         retries: 3,
+        secondaryFallbackFn: () =>
+          ai.models.generateContent({
+            model: SECONDARY_FALLBACK_FLASH_MODEL,
+            contents: prompt,
+            config: buildModelConfig(SECONDARY_FALLBACK_FLASH_MODEL),
+          }),
         compactPrimaryFn: () =>
           ai.models.generateContent({
             model: PRIMARY_FLASH_MODEL,
@@ -543,6 +607,12 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
       const compactPrompt = () => buildPromptVariant(true);
       const streamRetryOpts = {
         retries: 3,
+        secondaryFallbackFn: () =>
+          ai.models.generateContentStream({
+            model: SECONDARY_FALLBACK_FLASH_MODEL,
+            contents: prompt,
+            config: buildModelConfig(SECONDARY_FALLBACK_FLASH_MODEL),
+          }),
         compactPrimaryFn: () =>
           ai.models.generateContentStream({
             model: PRIMARY_FLASH_MODEL,
@@ -648,7 +718,7 @@ ${encouragements ? `- **Encouragements spécifiques** : ${encouragements}` : ''}
       clearInterval(keepaliveTimer);
     }
   } catch (error) {
-    const status = getErrorHttpStatus(error);
+    const status = getSafeProxyHttpStatus(error);
     const errorMessage = formatGeminiUserError(error);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     return res.status(status).send(errorMessage);

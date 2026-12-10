@@ -5,6 +5,7 @@ import { convert } from 'html-to-text';
 import {
   PRIMARY_FLASH_MODEL,
   FALLBACK_FLASH_MODEL,
+  SECONDARY_FALLBACK_FLASH_MODEL,
   buildModelConfig,
   getCachedValue,
   setCachedValue,
@@ -127,6 +128,33 @@ function isUsefulContentImage(imgUrl) {
 export function extractUrlsFromText(text = '') {
   const matches = text.match(/https?:\/\/[^\s"'<>)\]]+/g) || [];
   return matches.map((u) => u.replace(/[.,;:!?]+$/, ''));
+}
+
+export function resolveFinderDocToWolUrl(urlStr = '', fallbackLang = 'fr') {
+  try {
+    const parsed = new URL(urlStr.trim());
+    if (!/jw\.org$/i.test(parsed.hostname) || !parsed.pathname.toLowerCase().includes('/finder')) {
+      return null;
+    }
+    let docId = '';
+    let wtlocale = '';
+    for (const [k, v] of parsed.searchParams.entries()) {
+      const lowerK = k.toLowerCase();
+      if (lowerK === 'docid' && /^\d+$/.test(v.trim())) {
+        docId = v.trim();
+      } else if (lowerK === 'wtlocale' && v.trim()) {
+        wtlocale = v.trim().toUpperCase();
+      }
+    }
+    if (!docId) return null;
+
+    const resolvedLang =
+      wtlocale === 'E' ? 'en' : wtlocale === 'S' ? 'es' : wtlocale === 'F' ? 'fr' : fallbackLang;
+    const cfg = getSiteConfig(resolvedLang);
+    return `https://wol.jw.org/${cfg.wolLang}/wol/d/${cfg.wolRegion}/${cfg.wolLp}/${docId}`;
+  } catch {
+    return null;
+  }
 }
 
 export function normalizeDirectUrls(inputStr = '', extraRefs = []) {
@@ -326,7 +354,16 @@ export function parseJwOrgUrlMetadata(urlStr = '', lang = 'fr') {
     const normPath = normalizeAscii(parsed.pathname);
 
     let pub = '';
-    if (normPath.includes('mwb') || normPath.includes('cahier-vie-et-ministere') || normPath.includes('meeting-workbook') || normPath.includes('guia-de-actividades')) {
+    const finderDocMatch = urlStr.match(/[?&]docid=(\d+)/i);
+    if (finderDocMatch?.[1]) {
+      const idStr = finderDocMatch[1];
+      if (/^2020\d{5}$/.test(idStr)) pub = 'mwb';
+      else if (/^110\d+$/.test(idStr)) pub = 'book';
+      else if (/^202\d{4}$/.test(idStr) || /^4020\d+$/.test(idStr)) pub = 'w';
+    }
+    if (pub) {
+      // keep docid-inferred pub
+    } else if (normPath.includes('mwb') || normPath.includes('cahier-vie-et-ministere') || normPath.includes('meeting-workbook') || normPath.includes('guia-de-actividades')) {
       pub = 'mwb';
     } else if (normPath.includes('tour-de-garde-etude') || normPath.includes('watchtower-study') || normPath.includes('atalaya-estudio')) {
       pub = 'w';
@@ -849,7 +886,11 @@ export async function scrapeSingleUrl(
       }
     }
 
-    const response = await scraperAxios.get(cleanUrl, { headers: BROWSER_HEADERS });
+    // Resolve jw.org/finder?docid=... directly to its WOL HTTP 200 document URL so AWS WAF is bypassed cleanly
+    const resolvedWolDocUrl = resolveFinderDocToWolUrl(cleanUrl, lang);
+    const fetchUrl = resolvedWolDocUrl || cleanUrl;
+
+    const response = await scraperAxios.get(fetchUrl, { headers: BROWSER_HEADERS });
     const html = typeof response.data === 'string' ? response.data : '';
 
     if (isWafOrEmptyHtml(response.status, html)) {
@@ -864,7 +905,7 @@ export async function scrapeSingleUrl(
       $('meta[name="description"]').attr('content') ||
       '';
     const ogDesc = isGenericWolDescription(rawOgDesc) ? '' : rawOgDesc.trim();
-    const ogImage = resolveAbsoluteUrl($('meta[property="og:image"]').attr('content'), cleanUrl);
+    const ogImage = resolveAbsoluteUrl($('meta[property="og:image"]').attr('content'), fetchUrl);
 
     // Extract clean WOL citation (e.g., "wp20 n° 1 p. 14-15" or "La Tour de Garde — ...")
     const wolCitation = $('a[href*="/wol/library/"]')
@@ -912,7 +953,7 @@ export async function scrapeSingleUrl(
         $img.attr('data-img-src') ||
         $img.attr('data-original') ||
         '';
-      const absUrl = resolveAbsoluteUrl(rawSrc, cleanUrl);
+      const absUrl = resolveAbsoluteUrl(rawSrc, fetchUrl);
       if (!isUsefulContentImage(absUrl)) return;
 
       const caption =
@@ -942,7 +983,7 @@ export async function scrapeSingleUrl(
     const seenRelated = new Set();
     rootNode.find('a, [data-video]').each((_, aEl) => {
       const $a = $(aEl);
-      const href = resolveAbsoluteUrl($a.attr('href'), cleanUrl);
+      const href = resolveAbsoluteUrl($a.attr('href'), fetchUrl);
       const dataVideo = $a.attr('data-video') || '';
       const linkText = $a.text().trim();
 
@@ -978,7 +1019,7 @@ export async function scrapeSingleUrl(
         !href.includes('/wol/h/') &&
         !href.includes('/wol/bc/') &&
         !href.includes('/rechercher/') &&
-        href.split('#')[0] !== cleanUrl.split('#')[0]
+        href.split('#')[0] !== fetchUrl.split('#')[0]
       ) {
         if (!seenRelated.has(href)) {
           seenRelated.add(href);
@@ -1522,17 +1563,20 @@ Fournis une synthèse factuelle détaillée tirée des résultats jw.org (explic
           });
         } catch (primaryErr) {
           if (isQuotaError(primaryErr) || isTransientError(primaryErr)) {
-            try {
-              return await ai.models.generateContent({
-                model: FALLBACK_FLASH_MODEL,
-                contents: searchPrompt,
-                config: buildModelConfig(FALLBACK_FLASH_MODEL, {
-                  tools: [{ googleSearch: {} }],
-                }),
-              });
-            } catch {
-              return null;
+            for (const fbModel of [FALLBACK_FLASH_MODEL, SECONDARY_FALLBACK_FLASH_MODEL]) {
+              try {
+                return await ai.models.generateContent({
+                  model: fbModel,
+                  contents: searchPrompt,
+                  config: buildModelConfig(fbModel, {
+                    tools: [{ googleSearch: {} }],
+                  }),
+                });
+              } catch {
+                // try next fallback model
+              }
             }
+            return null;
           }
           throw primaryErr;
         }
@@ -1847,12 +1891,18 @@ export async function searchAndScrapeJW({
         const isPrimaryWaf = idx === 0;
         let wolFallbackUrls = [];
 
+        const directDocWol = resolveFinderDocToWolUrl(wafPage.url, lang);
+        if (directDocWol) {
+          wolFallbackUrls = [directDocWol];
+        }
+
         const pageUrlMeta = parseJwOrgUrlMetadata(wafPage.url, lang);
         const pageExpectedPub = pageUrlMeta.pub || (isPrimaryWaf ? inferredExpectedPub : '');
         const pageAllowsDateResolve = pageExpectedPub === 'mwb' || !pageExpectedPub;
-        const pageMeta = pageAllowsDateResolve
-          ? extractMeetingDateCandidate(`${wafPage.url} ${isPrimaryWaf ? cleanQuery : ''}`, pageUrlMeta)
-          : null;
+        const pageMeta =
+          wolFallbackUrls.length === 0 && pageAllowsDateResolve
+            ? extractMeetingDateCandidate(`${wafPage.url} ${isPrimaryWaf ? cleanQuery : ''}`, pageUrlMeta)
+            : null;
         if (pageMeta) {
           wolFallbackUrls = await resolveWolMeetingDateUrl(pageMeta, lang);
         }

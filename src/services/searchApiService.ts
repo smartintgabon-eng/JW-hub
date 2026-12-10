@@ -175,6 +175,9 @@ export const callSearchContentApi = async (
 
   if (contentType.toLowerCase().includes('application/json') || !response.body?.getReader) {
     const data = await parseJsonSafely<any>(response);
+    if (data?.error) {
+      throw new Error(String(data?.message || 'Une erreur serveur est survenue.').trim());
+    }
     const jsonText = String(data?.text || '').trim();
     if (isFatalErrorText(jsonText)) {
       throw new Error(jsonText);

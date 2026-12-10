@@ -146,6 +146,7 @@ export function buildUltraStructuredTemplate({
   includeTopTitleAndDate = true,
   searchSynthesisMode = false,
   ministryExpandedFormat = false,
+  studyExpandedFormat = false,
 }) {
   const siteCfg = getSiteConfig(lang);
   const baseUrls = scrapedBundle?.urls?.length > 0 ? scrapedBundle.urls : [siteCfg.wolHome, siteCfg.jwSearchBase];
@@ -176,16 +177,18 @@ export function buildUltraStructuredTemplate({
   }
   const sourceContext = contextBlocks.join('\n\n');
 
-  const pillarHierarchyBlock = ministryExpandedFormat
-    ? `   Respecte scrupuleusement cette hiérarchie exacte POUR CHAQUE QUESTION :
-   - **Réponse détaillée & Explication des versets :** [Réponse complète, claire et pédagogique expliquant en détail tous les versets bibliques et références associés à la question.]
+  const pillarHierarchyBlock =
+    ministryExpandedFormat || studyExpandedFormat
+      ? `   Respecte scrupuleusement cette hiérarchie exacte à 4 niveaux POUR CHAQUE QUESTION :
    o **Réponses (Informations Clés) :**
      - *[Réponse doctrinale directe et concise tirée des sources, INTÉGRALEMENT EN ITALIQUE avec les **mots-clés importants en gras**.]*
+   o **Réponse détaillée avec extraits et versets expliqués :**
+     - [Réponse complète citant entre guillemets (« ... ») les extraits exacts pertinents de l'article/paragraphe, suivie de l'explication claire et approfondie de chaque verset biblique utilisé ou cité (*Traduction du monde nouveau*) en montrant son lien concret avec la question.]
    o **Commentaires :**
      - [Explication orale naturelle et fluide pour répondre facilement à main levée.]
    o **Applications :**
      - [Application concrète et personnelle au quotidien.]`
-    : `   Respecte scrupuleusement cette hiérarchie exacte avec le marqueur \`o\` :
+      : `   Respecte scrupuleusement cette hiérarchie exacte avec le marqueur \`o\` :
    o **Réponses (Informations Clés) :**
      - *[Réponse doctrinale exacte et directe tirée des sources, INTÉGRALEMENT EN ITALIQUE avec les **mots-clés importants en gras**.]*
    o **Commentaires :**
@@ -470,10 +473,11 @@ export function buildMinistrySinglePartPrompt({
   const ctx = partitionMinistryContext(scrapedBundle, sourceInput, compact);
   const urlList = scrapedBundle?.urls?.length > 0 ? scrapedBundle.urls : [siteCfg.wolHome];
 
-  const fourPillarFormat = `Format OBLIGATOIRE pour CHAQUE question, perle ou point clé :
-- **Réponse détaillée & Explication des versets :** [Réponse complète expliquant en détail les versets bibliques et références associés.]
+  const fourPillarFormat = `Format OBLIGATOIRE à 4 niveaux pour CHAQUE question, perle ou point clé (respecte cet ordre exact) :
 o **Réponses (Informations Clés) :**
   - *[Réponse doctrinale directe tirée des sources, INTÉGRALEMENT EN ITALIQUE avec les **mots-clés importants en gras**.]*
+o **Réponse détaillée avec extraits et versets expliqués :**
+  - [Réponse développée citant entre guillemets (« ... ») les extraits exacts pertinents de l'article/texte source, suivie de l'explication claire et approfondie de chaque verset biblique utilisé ou cité (*Traduction du monde nouveau*) en lien direct avec la question.]
 o **Commentaires :**
   - [Commentaire oral naturel et fluide prêt à être donné à main levée.]
 o **Applications :**
@@ -580,10 +584,11 @@ export function buildMinistrySectionPrompts({
 - Préférences utilisateur : ${userPreferences || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.'}
 - RÈGLES STRICTES : Markdown GFM uniquement (ZÉRO balise HTML), zéro métadiscours introductif, aucune hallucination.`;
 
-  const fourPillarFormat = `Format OBLIGATOIRE pour CHAQUE question ou perle :
-- **Réponse détaillée & Explication des versets :** [Réponse complète expliquant en détail les versets bibliques et références associés.]
+  const fourPillarFormat = `Format OBLIGATOIRE à 4 niveaux pour CHAQUE question ou perle (respecte cet ordre exact) :
 o **Réponses (Informations Clés) :**
   - *[Réponse doctrinale directe tirée des sources, INTÉGRALEMENT EN ITALIQUE avec les **mots-clés importants en gras**.]*
+o **Réponse détaillée avec extraits et versets expliqués :**
+  - [Réponse développée citant entre guillemets (« ... ») les extraits exacts pertinents de l'article/texte source, suivie de l'explication claire et approfondie de chaque verset biblique utilisé ou cité (*Traduction du monde nouveau*) en lien direct avec la question.]
 o **Commentaires :**
   - [Commentaire oral naturel et fluide prêt à être donné à main levée.]
 o **Applications :**
@@ -645,10 +650,11 @@ EXIGENCES IMPÉRATIVES — TRAITER CHAQUE EXPOSÉ SANS EXCEPTION :
 - Pour **CHAQUE exposé** sans exception, crée une sous-section \`### [Numéro]. [Titre exact] ([Durée])\` comprenant :
   1. **Cadre & Objectif de la leçon** (en intégrant la leçon/idée \`lmd\` ou \`th\` scrappée ci-dessous).
   2. **Dialogue Complet Prêt à l'Oral** (avec répliques naturelles *Proclamateur* / *Interlocuteur*, entrée en matière, verset lu et expliqué simplement, question ou transition) **OU Discours Complet** si cet exposé est un discours d'élève.
-  3. **Modèle à 3 Piliers appliqué à l'exposé** :
-     - **Réponse détaillée & Explication des versets :** [Pourquoi l'approche et le verset choisis fonctionnent dans ce cadre.]
+  3. **Analyse & Préparation de l'exposé** :
      o **Réponses (Informations Clés) :**
        - *[Point technique clé de la leçon \`lmd\` en italique avec **mots-clés en gras**.]*
+     o **Réponse détaillée avec extraits et versets expliqués :**
+       - [Extraits exacts pertinents de la leçon \`lmd\`/\`th\` cités entre guillemets (« ... ») et explication détaillée du ou des versets bibliques choisis pour l'exposé.]
      o **Commentaires :**
        - [Conseil oral pour réussir l'exposé avec naturel.]
      o **Applications :**
@@ -824,7 +830,7 @@ ${blocks.chunks.map((c) => `[${c.label}]\n${c.text.substring(0, compact ? 260 : 
           ? `\n\nENCADRÉ FINAL DE RÉVISION À TRAITER EN FIN DE BLOC :\n"""\n${blocks.reviewSection.substring(0, compact ? 1500 : 3500)}\n"""`
           : '';
       const reviewInstruction = chunk.isLast
-        ? `\n- **FIN D'ARTICLE OBLIGATOIRE** : Si un encadré de révision final figure en fin d'article (ex: « Que répondrais-tu ? », « Comment pouvons-nous... », puces « Ta réponse » finales), rédige \`## Que répondrais-tu ? / Révision finale\` juste après la dernière question et réponds individuellement à CHAQUE point selon le même Modèle à 3 Piliers.`
+        ? `\n- **FIN D'ARTICLE OBLIGATOIRE** : Si un encadré de révision final figure en fin d'article (ex: « Que répondrais-tu ? », « Comment pouvons-nous... », puces « Ta réponse » finales), rédige \`## Que répondrais-tu ? / Révision finale\` juste après la dernière question et réponds individuellement à CHAQUE point selon le même format exact à 4 niveaux.`
         : '';
 
       return `${baseHeader}
@@ -834,9 +840,11 @@ NE rédige PAS l'en-tête H1, ni le Sommaire, ni le Tableau Synthétique, ni les
 
 EXIGENCES IMPÉRATIVES — COUVERTURE 100 % INTÉGRALE DE CE BLOC :
 - Repère et traite **ABSOLUMENT CHAQUE question numérotée** présente dans ce bloc dans son ordre exact (ex: 1., 2., 3-4....), sans jamais en fusionner ni en omettre aucune !
-- Pour CHAQUE question sans exception, utilise un sous-titre clair \`### Question [numéro exact] : [intitulé]\` suivi du Modèle à 3 Piliers exact avec le marqueur \`o\` :
+- Pour CHAQUE question sans exception, utilise un sous-titre clair \`### Question [numéro exact] : [intitulé]\` suivi EXACTEMENT de ces 4 niveaux dans cet ordre précis avec le marqueur \`o\` :
   o **Réponses (Informations Clés) :**
     - *[Réponse doctrinale exacte tirée directement des paragraphes ci-dessous, INTÉGRALEMENT EN ITALIQUE avec les **mots-clés importants en gras**.]*
+  o **Réponse détaillée avec extraits et versets expliqués :**
+    - [Réponse complète qui cite entre guillemets (« ... ») les extraits exacts des paragraphes correspondants ET explique clairement et en détail tous les versets bibliques utilisés ou cités dans ce passage (*Traduction du monde nouveau*), en montrant leur lien exact avec la question.]
   o **Commentaires :**
     - [Explication orale naturelle et fluide prête à être donnée à main levée.]
   o **Applications :**
@@ -912,6 +920,95 @@ ${diagnostic}`;
 function compactOnlyFlag(text = '') {
   return !String(text).includes('Images & Analyse');
 }
+
+export function buildDiscoursePrompt({
+  themeTitle,
+  today,
+  lang = 'fr',
+  userPreferences = '',
+  discoursType = 'normal',
+  time = 'standard',
+  pointsToReinforce = [],
+  strengths = [],
+  encouragements = '',
+  scrapedBundle = null,
+  contentInclusionBlock = '',
+  diagnostic = 'Diagnostic : [Discours]',
+}) {
+  const siteCfg = getSiteConfig(lang);
+  const urlList = scrapedBundle?.urls?.length > 0 ? scrapedBundle.urls : [siteCfg.wolHome];
+
+  const contextBlocks = [];
+  if (scrapedBundle?.combinedText) {
+    contextBlocks.push(`DOCUMENTATION DE RÉFÉRENCE :\n"""\n${scrapedBundle.combinedText}\n"""`);
+  }
+  if (scrapedBundle?.groundedSummary) {
+    contextBlocks.push(`NOTES ET RESSOURCES COMPLÉMENTAIRES :\n"""\n${scrapedBundle.groundedSummary}\n"""`);
+  }
+  const sourceContext = contextBlocks.join('\n\n');
+
+  const reinforceList = Array.isArray(pointsToReinforce)
+    ? pointsToReinforce.filter(Boolean)
+    : pointsToReinforce
+      ? [String(pointsToReinforce)]
+      : [];
+  const strengthsList = Array.isArray(strengths)
+    ? strengths.filter(Boolean)
+    : strengths
+      ? [String(strengths)]
+      : [];
+
+  const specialDirectives = [
+    reinforceList.length > 0
+      ? `- **Points à renforcer pour l'assemblée** : ${reinforceList.join(' ; ')}`
+      : '',
+    strengthsList.length > 0
+      ? `- **Points forts à féliciter chaleureusement** : ${strengthsList.join(' ; ')}`
+      : '',
+    encouragements ? `- **Encouragements spécifiques à transmettre** : ${encouragements}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return `Tu es un orateur chrétien expérimenté (Témoin de Jéhovah) qui prépare un discours biblique fidèle, clair, chaleureux et prêt à être prononcé.
+
+PARAMÈTRES DU DISCOURS :
+- Type de discours : ${discoursType || 'normal'}
+- Thème exact : "${themeTitle}"
+- Durée prévue : ${time || 'standard'} (adapte fidèlement la longueur et le minutage à cette durée)
+- Langue de rédaction : ${lang}
+- Date : ${today}
+- Préférences utilisateur : ${userPreferences || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.'}
+${specialDirectives}
+
+${sourceContext}
+
+ACCOMPAGNEMENTS & VERSIONS DEMANDÉES :
+${contentInclusionBlock || '- Cite avec exactitude les versets clés issus de la Traduction du monde nouveau.'}
+
+INTERDICTIONS ABSOLUES (TRÈS IMPORTANT) :
+- N'utilise **JAMAIS** le Modèle à 3 Piliers dans cette réponse : INTERDICTION TOTALE d'écrire \`o **Réponses (Informations Clés) :**\`, \`o **Commentaires :**\` ou \`o **Applications :**\`.
+- N'ajoute ni \`## Sommaire\`, ni \`> **Fiche Express**\`, ni \`## Tableau Synthétique\`.
+- Zéro métadiscours introductif du type "Voici votre discours".
+
+STRUCTURE OBLIGATOIRE DU RENDU (MARKDOWN GFM STRICT, ZÉRO BALISE HTML) :
+1. **En-tête** :
+   \`# ${themeTitle}\`
+   \`*${today} — Discours (${discoursType || 'normal'}) • Durée : ${time || 'standard'}*\`
+2. **## Plan Concis du Discours** :
+   - Présente un **plan structuré, clair et concis** découpé par grandes parties avec le minutage indicatif (Introduction, Points principaux numérotés 1, 2, 3..., Conclusion).
+   - Sous chaque grande partie, liste uniquement les **idées clés essentielles** en puces brèves avec les **versets bibliques clés à lire** (*Traduction du monde nouveau*).
+3. **## Discours Complet** :
+   - Rédige le **texte intégral du discours mot pour mot**, naturel, fluide et vivant, prêt à être prononcé devant l'auditoire du début à la fin.
+   - Suis fidèlement l'ordre du plan concis (Introduction accrocheuse -> Développement de chaque point principal avec transitions naturelles, illustrations parlantes, lecture et **explication claire des versets bibliques** -> Conclusion motivante et pratique).
+   - Adapte la densité du texte rédigé exactement à la durée prévue (${time || 'standard'}).
+${contentInclusionBlock && !compactOnlyFlag(contentInclusionBlock) ? '4. **## Ressources & Médias Associés** : Intègre uniquement si des images, vidéos ou articles complémentaires ont été demandés/fournis.' : ''}
+${scrapedBundle?.urls?.length > 0 ? `5. **## Sources** :\n${urlList.map((u) => `- ${u}`).join('\n')}` : ''}
+
+Termine à la toute fin par la ligne exacte :
+${diagnostic}`;
+}
+
 
 
 

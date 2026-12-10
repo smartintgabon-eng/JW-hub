@@ -4,6 +4,7 @@ import {
   getAiClient,
   PRIMARY_FLASH_MODEL,
   FALLBACK_FLASH_MODEL,
+  SECONDARY_FALLBACK_FLASH_MODEL,
   buildModelConfig,
   getCachedValue,
   setCachedValue,
@@ -11,7 +12,7 @@ import {
   isQuotaError,
   isTransientError,
   isAuthOrConfigError,
-  getErrorHttpStatus,
+  getSafeProxyHttpStatus,
   formatGeminiUserError,
   runCoalesced,
 } from './_lib/geminiClient.js';
@@ -270,7 +271,18 @@ ${rawContext}
                     responseSchema: PREVIEW_SCHEMA,
                   }),
                 }),
-              { retries: 2 }
+              {
+                retries: 2,
+                secondaryFallbackFn: () =>
+                  ai.models.generateContent({
+                    model: SECONDARY_FALLBACK_FLASH_MODEL,
+                    contents: previewPrompt,
+                    config: buildModelConfig(SECONDARY_FALLBACK_FLASH_MODEL, {
+                      responseMimeType: 'application/json',
+                      responseSchema: PREVIEW_SCHEMA,
+                    }),
+                  }),
+              }
             )
           );
 
@@ -313,7 +325,8 @@ ${rawContext}
             cleanArticleTitle(primaryPage?.title) ||
             bundle.publicationInfo?.matchedTitle ||
             bundle.publicationLabel ||
-            cleanQuery;
+            cleanQuery ||
+            (directUrls.length > 0 ? resolvedPubInfos : '');
           if (fallbackTitle) {
             const safeDesc =
               primaryPage?.description && !isGenericWolDescription(primaryPage.description)
@@ -333,7 +346,7 @@ ${rawContext}
           }
           if (isQuotaError(err) || isTransientError(err) || isAuthOrConfigError(err)) {
             return res
-              .status(getErrorHttpStatus(err))
+              .status(getSafeProxyHttpStatus(err))
               .json({ error: true, message: formatGeminiUserError(err) });
           }
         }
@@ -405,7 +418,15 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
                 contents: unifiedPrompt,
                 config: buildModelConfig(FALLBACK_FLASH_MODEL),
               }),
-            1
+            {
+              retries: 2,
+              secondaryFallbackFn: () =>
+                ai.models.generateContent({
+                  model: SECONDARY_FALLBACK_FLASH_MODEL,
+                  contents: unifiedPrompt,
+                  config: buildModelConfig(SECONDARY_FALLBACK_FLASH_MODEL),
+                }),
+            }
           )
         );
       }
@@ -454,7 +475,7 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
     });
 
     if (bundle.fatalError) {
-      const status = getErrorHttpStatus(bundle.fatalError);
+      const status = getSafeProxyHttpStatus(bundle.fatalError);
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       return res.status(status).send(formatGeminiUserError(bundle.fatalError));
     }
@@ -545,6 +566,12 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       const compactPrompt = () => buildPromptVariant(true);
       const retryOpts = {
         retries: 3,
+        secondaryFallbackFn: () =>
+          ai.models.generateContent({
+            model: SECONDARY_FALLBACK_FLASH_MODEL,
+            contents: prompt,
+            config: buildModelConfig(SECONDARY_FALLBACK_FLASH_MODEL),
+          }),
         compactPrimaryFn: () =>
           ai.models.generateContent({
             model: PRIMARY_FLASH_MODEL,
@@ -638,6 +665,12 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       const compactPrompt = () => buildPromptVariant(true);
       const streamRetryOpts = {
         retries: 3,
+        secondaryFallbackFn: () =>
+          ai.models.generateContentStream({
+            model: SECONDARY_FALLBACK_FLASH_MODEL,
+            contents: prompt,
+            config: buildModelConfig(SECONDARY_FALLBACK_FLASH_MODEL),
+          }),
         compactPrimaryFn: () =>
           ai.models.generateContentStream({
             model: PRIMARY_FLASH_MODEL,
@@ -753,7 +786,7 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       clearInterval(keepaliveTimer);
     }
   } catch (error) {
-    const status = getErrorHttpStatus(error);
+    const status = getSafeProxyHttpStatus(error);
     const userMessage = formatGeminiUserError(error);
     if (isConfirmMode) {
       return res.status(status).json({ error: true, message: userMessage });

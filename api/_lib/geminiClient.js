@@ -2,7 +2,8 @@ import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { kv } from '@vercel/kv';
 
 export const PRIMARY_FLASH_MODEL = 'gemini-4-hydrogen';
-export const FALLBACK_FLASH_MODEL = 'gemini-3.1-flash-lite';
+export const FALLBACK_FLASH_MODEL = 'gemini-3.5-flash-lite';
+export const SECONDARY_FALLBACK_FLASH_MODEL = 'gemini-3.1-flash-lite';
 
 // In-memory LRU-style TTL cache to save Gemini & scraping quota even without Vercel KV
 const memoryCache = new Map();
@@ -129,6 +130,16 @@ export function getErrorHttpStatus(error) {
   const { httpCode } = parseGoogleErrorDetails(error);
   if (httpCode >= 400 && httpCode < 600) return httpCode;
   return 500;
+}
+
+// AI Studio reverse proxy intercepts 403/502/503/504 and replaces them with HTML (/warmup.html).
+// Returning 200 with structured error payload for intercepted codes preserves real error messages on Preview & Vercel.
+export function getSafeProxyHttpStatus(error) {
+  const status = getErrorHttpStatus(error);
+  if (status === 403 || status === 502 || status === 503 || status === 504) {
+    return 200;
+  }
+  return status;
 }
 
 export function formatGeminiUserError(error) {
@@ -262,21 +273,42 @@ export function buildModelConfig(model, extraConfig = {}) {
   if (!config.thinkingConfig) {
     if (model === PRIMARY_FLASH_MODEL) {
       config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-    } else if (model === FALLBACK_FLASH_MODEL) {
+    } else if (model === FALLBACK_FLASH_MODEL || model === SECONDARY_FALLBACK_FLASH_MODEL) {
       config.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
     }
   }
   return config;
 }
 
-export async function withRetryAndFallback(primaryFn, fallbackFn, optionsOrRetries = 3, delay = 1100) {
+export async function runWithConcurrency(tasks = [], maxConcurrent = 2, staggerMs = 350) {
+  const results = new Array(tasks.length);
+  let nextIndex = 0;
+
+  async function worker(workerId) {
+    if (workerId > 0 && staggerMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, workerId * staggerMs));
+    }
+    while (nextIndex < tasks.length) {
+      const current = nextIndex++;
+      results[current] = await tasks[current]();
+    }
+  }
+
+  const workerCount = Math.min(Math.max(1, maxConcurrent), Math.max(1, tasks.length));
+  await Promise.all(Array.from({ length: workerCount }, (_, idx) => worker(idx)));
+  return results;
+}
+
+export async function withRetryAndFallback(primaryFn, fallbackFn, optionsOrRetries = 3, delay = 1400) {
   const opts =
     typeof optionsOrRetries === 'object' && optionsOrRetries !== null
       ? optionsOrRetries
       : { retries: optionsOrRetries, delay };
 
   const maxRounds = Math.max(1, Number(opts.retries ?? 3));
-  const baseDelay = Number(opts.delay ?? 1100);
+  const baseDelay = Number(opts.delay ?? 1400);
+  const secondaryFallbackFn =
+    typeof opts.secondaryFallbackFn === 'function' ? opts.secondaryFallbackFn : null;
   const compactPrimaryFn = typeof opts.compactPrimaryFn === 'function' ? opts.compactPrimaryFn : null;
   const compactFallbackFn = typeof opts.compactFallbackFn === 'function' ? opts.compactFallbackFn : null;
 
@@ -285,6 +317,14 @@ export async function withRetryAndFallback(primaryFn, fallbackFn, optionsOrRetri
     attemptSequence.push({ fn: primaryFn, model: PRIMARY_FLASH_MODEL, round, compact: false });
     if (fallbackFn) {
       attemptSequence.push({ fn: fallbackFn, model: FALLBACK_FLASH_MODEL, round, compact: false });
+    }
+    if (secondaryFallbackFn) {
+      attemptSequence.push({
+        fn: secondaryFallbackFn,
+        model: SECONDARY_FALLBACK_FLASH_MODEL,
+        round,
+        compact: false,
+      });
     }
   }
   if (compactPrimaryFn) {
@@ -322,8 +362,8 @@ export async function withRetryAndFallback(primaryFn, fallbackFn, optionsOrRetri
         }
       }
 
-      // If fallback hit 429 quota while primary had another non-quota error, preserve primary context unless retrying
-      if (quota && step.model === FALLBACK_FLASH_MODEL && firstPrimaryError && !isQuotaError(firstPrimaryError)) {
+      // If a fallback hit 429 quota while primary had another non-quota error, preserve primary context unless retrying
+      if (quota && step.model !== PRIMARY_FLASH_MODEL && firstPrimaryError && !isQuotaError(firstPrimaryError)) {
         const hasMorePrimary = attemptSequence.slice(i + 1).some((s) => s.model === PRIMARY_FLASH_MODEL);
         if (!hasMorePrimary) {
           throw firstPrimaryError;
@@ -335,15 +375,14 @@ export async function withRetryAndFallback(primaryFn, fallbackFn, optionsOrRetri
         throw error;
       }
 
-      // Decide whether to wait before the next attempt:
-      // Wait briefly when cycling models or entering compact context mode on 503/429
+      // Spaced retry delay with jitter when cycling models or entering compact context mode on 503/429
       if (transient || quota) {
         const nextStep = attemptSequence[i + 1];
         const waitMs = nextStep?.compact
-          ? 900
+          ? 1200 + Math.floor(Math.random() * 400)
           : nextStep?.model !== step.model
-            ? 450 + Math.floor(Math.random() * 350)
-            : Math.min(3200, Math.round(baseDelay * Math.pow(1.4, step.round))) + Math.floor(Math.random() * 400);
+            ? 650 + Math.floor(Math.random() * 450)
+            : Math.min(4500, Math.round(baseDelay * Math.pow(1.45, step.round))) + Math.floor(Math.random() * 500);
         await new Promise((resolve) => setTimeout(resolve, waitMs));
       }
     }
