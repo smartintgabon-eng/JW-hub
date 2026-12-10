@@ -355,7 +355,7 @@ Le thème doit être court (moins de 10 mots) et percutant. Ne renvoie QUE le th
 - Repère CHAQUE question numérotée dans l'ordre exact de l'article (ex: 1, 2, 3-4...) sans en sauter aucune.
 - Pour CHAQUE question sans exception, applique exactement cet ordre à 4 niveaux :
   1. \`o **Réponses (Informations Clés) :**\` (entièrement en italique avec mots-clés en gras)
-  2. \`o **Réponse détaillée avec extraits et versets expliqués :**\` (extraits exacts de l'article entre guillemets « ... » + explication claire et détaillée des versets bibliques utilisés)
+  2. \`o **Réponse détaillée avec extraits et versets expliqués :**\` (extraits exacts entre guillemets « ... », référence biblique placée au début ou au milieu selon le sens, et traitement adaptatif des versets : regrouper en le montrant ceux qui partagent une même idée, passer à la ligne / sous-point distinct pour chaque verset différent, ou combiner les deux)
   3. \`o **Commentaires :**\` (commentaire oral naturel prêt à main levée)
   4. \`o **Applications :**\` (application concrète)
 - À la fin, réponds à l'encadré **"QUE RÉPONDRAIS-TU ?"** (Révision finale) avec ce même format exact à 4 niveaux.`;

@@ -1,5 +1,7 @@
 import { getSiteConfig } from './jwScraper.js';
 
+export const DETAILED_EXCERPT_VERSE_GUIDE = `[Réponse développée citant entre guillemets (« ... ») les extraits exacts pertinents de l'article/paragraphe ET expliquant clairement chaque verset biblique utilisé ou cité (*Traduction du monde nouveau*) selon ces règles précises : (1) Indique naturellement la référence biblique au début ou au milieu de l'explication selon le sens ; (2) S'il y a plusieurs versets qui soutiennent une même idée ou une idée similaire dans la question ou le paragraphe, regroupe-les dans une explication commune tout en montrant explicitement comment ils convergent ensemble ; (3) S'il y a plusieurs versets apportant des idées différentes, passe à la ligne avec un sous-point dédié par verset (ex. \`    - **Référence :** ...\`) ; (4) Combine les deux approches (groupe commun pour les versets similaires + sous-points distincts pour les autres) dès que le passage comporte les deux cas.]`;
+
 export function buildContentInclusionBlock({
   contentOptions = {},
   scrapedBundle = null,
@@ -183,7 +185,7 @@ export function buildUltraStructuredTemplate({
    o **Réponses (Informations Clés) :**
      - *[Réponse doctrinale directe et concise tirée des sources, INTÉGRALEMENT EN ITALIQUE avec les **mots-clés importants en gras**.]*
    o **Réponse détaillée avec extraits et versets expliqués :**
-     - [Réponse complète citant entre guillemets (« ... ») les extraits exacts pertinents de l'article/paragraphe, suivie de l'explication claire et approfondie de chaque verset biblique utilisé ou cité (*Traduction du monde nouveau*) en montrant son lien concret avec la question.]
+     - ${DETAILED_EXCERPT_VERSE_GUIDE}
    o **Commentaires :**
      - [Explication orale naturelle et fluide pour répondre facilement à main levée.]
    o **Applications :**
@@ -477,7 +479,7 @@ export function buildMinistrySinglePartPrompt({
 o **Réponses (Informations Clés) :**
   - *[Réponse doctrinale directe tirée des sources, INTÉGRALEMENT EN ITALIQUE avec les **mots-clés importants en gras**.]*
 o **Réponse détaillée avec extraits et versets expliqués :**
-  - [Réponse développée citant entre guillemets (« ... ») les extraits exacts pertinents de l'article/texte source, suivie de l'explication claire et approfondie de chaque verset biblique utilisé ou cité (*Traduction du monde nouveau*) en lien direct avec la question.]
+  - ${DETAILED_EXCERPT_VERSE_GUIDE}
 o **Commentaires :**
   - [Commentaire oral naturel et fluide prêt à être donné à main levée.]
 o **Applications :**
@@ -588,7 +590,7 @@ export function buildMinistrySectionPrompts({
 o **Réponses (Informations Clés) :**
   - *[Réponse doctrinale directe tirée des sources, INTÉGRALEMENT EN ITALIQUE avec les **mots-clés importants en gras**.]*
 o **Réponse détaillée avec extraits et versets expliqués :**
-  - [Réponse développée citant entre guillemets (« ... ») les extraits exacts pertinents de l'article/texte source, suivie de l'explication claire et approfondie de chaque verset biblique utilisé ou cité (*Traduction du monde nouveau*) en lien direct avec la question.]
+  - ${DETAILED_EXCERPT_VERSE_GUIDE}
 o **Commentaires :**
   - [Commentaire oral naturel et fluide prêt à être donné à main levée.]
 o **Applications :**
@@ -654,7 +656,7 @@ EXIGENCES IMPÉRATIVES — TRAITER CHAQUE EXPOSÉ SANS EXCEPTION :
      o **Réponses (Informations Clés) :**
        - *[Point technique clé de la leçon \`lmd\` en italique avec **mots-clés en gras**.]*
      o **Réponse détaillée avec extraits et versets expliqués :**
-       - [Extraits exacts pertinents de la leçon \`lmd\`/\`th\` cités entre guillemets (« ... ») et explication détaillée du ou des versets bibliques choisis pour l'exposé.]
+       - [Extraits exacts pertinents de la leçon \`lmd\`/\`th\` cités entre guillemets (« ... »), avec la référence du ou des versets annoncée au début ou au milieu selon le sens ; regroupe les versets ayant une idée commune en le montrant, ou va à la ligne / crée un sous-point distinct pour chaque verset différent (ou combine les deux).]
      o **Commentaires :**
        - [Conseil oral pour réussir l'exposé avec naturel.]
      o **Applications :**
@@ -844,7 +846,7 @@ EXIGENCES IMPÉRATIVES — COUVERTURE 100 % INTÉGRALE DE CE BLOC :
   o **Réponses (Informations Clés) :**
     - *[Réponse doctrinale exacte tirée directement des paragraphes ci-dessous, INTÉGRALEMENT EN ITALIQUE avec les **mots-clés importants en gras**.]*
   o **Réponse détaillée avec extraits et versets expliqués :**
-    - [Réponse complète qui cite entre guillemets (« ... ») les extraits exacts des paragraphes correspondants ET explique clairement et en détail tous les versets bibliques utilisés ou cités dans ce passage (*Traduction du monde nouveau*), en montrant leur lien exact avec la question.]
+    - ${DETAILED_EXCERPT_VERSE_GUIDE}
   o **Commentaires :**
     - [Explication orale naturelle et fluide prête à être donnée à main levée.]
   o **Applications :**
