@@ -52,7 +52,7 @@ const Tutorial: React.FC<Props> = ({ navigateTo, handleInstallClick, settings })
       id: 'watchtower',
       title: getLocalizedText(settings, 'watchtower'),
       desc: "L'icône de Livre ouvert. Pour préparer l'étude de la Tour de Garde du week-end.",
-      details: "Collez le lien direct de l'article de la Tour de Garde. L'IA lira l'article et préparera des réponses pour chaque question.",
+      details: "Collez le lien direct de l'article de la Tour de Garde. L'application lit l'article et prépare des réponses pour chaque question.",
       result: "Résultat : Les questions, les paragraphes résumés et des commentaires prêts à donner, incluant les versets.",
       icon: <BookOpen className="text-indigo-400" size={32} />
     },
@@ -60,7 +60,7 @@ const Tutorial: React.FC<Props> = ({ navigateTo, handleInstallClick, settings })
       id: 'preaching',
       title: getLocalizedText(settings, 'preaching'),
       desc: "Le Mégaphone. Des préparations sur mesure pour le ministère.",
-      details: "Choisissez le type de témoignage (porte-à-porte, nouvelle visite, cours biblique) et l'IA vous aide à structurer une présentation adaptée.",
+      details: "Choisissez le type de témoignage (porte-à-porte, nouvelle visite, cours biblique) pour obtenir une présentation structurée et adaptée.",
       result: "Résultat : Un plan de conversation naturel avec introduction, verset, et question en suspens.",
       icon: <Megaphone className="text-violet-400" size={32} />
     },
@@ -68,7 +68,7 @@ const Tutorial: React.FC<Props> = ({ navigateTo, handleInstallClick, settings })
       id: 'discours',
       title: getLocalizedText(settings, 'discours'),
       desc: "Le Micro. Générez des plans de discours complets.",
-      details: "Saisissez un thème ou un verset. L'IA structure un discours avec introduction, points principaux, conclusion et suggestions de cantiques.",
+      details: "Saisissez un thème ou un verset pour obtenir un discours structuré avec introduction, points principaux, conclusion et cantiques adaptés.",
       result: "Résultat : Un plan détaillé avec des versets d'appui et des illustrations.",
       icon: <Mic className="text-orange-400" size={32} />
     },
@@ -76,7 +76,7 @@ const Tutorial: React.FC<Props> = ({ navigateTo, handleInstallClick, settings })
       id: 'search',
       title: getLocalizedText(settings, 'searches'),
       desc: "La Loupe. Recherche hybride intelligente sur jw.org et WOL.",
-      details: "Posez des questions bibliques. L'IA cherche les sources officielles, vous donne un aperçu, puis analyse le tout pour vous donner une réponse.",
+      details: "Posez des questions bibliques : l'application recherche les sources officielles, vous donne un aperçu, puis synthétise une réponse complète.",
       result: "Résultat : Une réponse détaillée, sourcée, avec les liens directs vers les articles utilisés.",
       icon: <Search className="text-pink-400" size={32} />
     },
@@ -105,7 +105,7 @@ const Tutorial: React.FC<Props> = ({ navigateTo, handleInstallClick, settings })
       id: 'settings',
       title: getLocalizedText(settings, 'settings'),
       desc: "La Roue Crantée. Personnalisez votre expérience.",
-      details: "Changez la langue, choisissez vos couleurs préférées, modifiez le comportement de l'IA (taille des réponses) et gérez vos données.",
+      details: "Changez la langue, choisissez vos couleurs préférées, personnalisez le style des réponses et gérez vos données.",
       icon: <SettingsIcon className="text-red-400" size={32} />
     }
   ];

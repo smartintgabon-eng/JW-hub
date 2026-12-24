@@ -1,0 +1,250 @@
+import saveAs from 'file-saver';
+import { GeneratedStudy, HistoryCategory } from '../types';
+import { getHistory, saveToHistory } from './storage';
+import { sanitizeFilenameBase } from '../services/exportService';
+
+const TRANSFER_FORMAT = 'jw-study-transfer';
+const TRANSFER_VERSION = 1;
+const CODE_PREFIX = 'JWSTUDY1:';
+const HASH_PREFIX = '#jwimport=';
+const MAX_RECOMMENDED_LINK_LENGTH = 16000;
+
+export interface JWStudyTransferPackage {
+  format: typeof TRANSFER_FORMAT;
+  version: typeof TRANSFER_VERSION;
+  exportedAt: string;
+  study: GeneratedStudy;
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function base64UrlToBytes(b64url: string): Uint8Array {
+  const padded = b64url.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (padded.length % 4)) % 4;
+  const binary = atob(padded + '='.repeat(padLen));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function compressUtf8(jsonText: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const rawBytes = encoder.encode(jsonText);
+
+  if (typeof CompressionStream !== 'undefined') {
+    try {
+      const cs = new CompressionStream('deflate-raw');
+      const writer = cs.writable.getWriter();
+      await writer.write(rawBytes);
+      await writer.close();
+      const compressedBuf = await new Response(cs.readable).arrayBuffer();
+      const compressedBytes = new Uint8Array(compressedBuf);
+      if (compressedBytes.length < rawBytes.length) {
+        return `z.${bytesToBase64Url(compressedBytes)}`;
+      }
+    } catch {
+      // Fall back to uncompressed base64url
+    }
+  }
+  return `p.${bytesToBase64Url(rawBytes)}`;
+}
+
+async function decompressUtf8(encoded: string): Promise<string> {
+  const decoder = new TextDecoder();
+  if (encoded.startsWith('z.')) {
+    if (typeof DecompressionStream === 'undefined') {
+      throw new Error('Votre navigateur ne prend pas en charge la décompression du lien. Utilisez le fichier .jwstudy.');
+    }
+    const bytes = base64UrlToBytes(encoded.slice(2));
+    const ds = new DecompressionStream('deflate-raw');
+    const writer = ds.writable.getWriter();
+    await writer.write(bytes);
+    await writer.close();
+    const buf = await new Response(ds.readable).arrayBuffer();
+    return decoder.decode(buf);
+  }
+  if (encoded.startsWith('p.')) {
+    return decoder.decode(base64UrlToBytes(encoded.slice(2)));
+  }
+  return decoder.decode(base64UrlToBytes(encoded));
+}
+
+export function buildTransferPackage(study: GeneratedStudy): JWStudyTransferPackage {
+  return {
+    format: TRANSFER_FORMAT,
+    version: TRANSFER_VERSION,
+    exportedAt: new Date().toISOString(),
+    study: {
+      ...study,
+      title: study.title || 'Étude JW Study',
+      content: study.content || '',
+      date: study.date || new Date().toISOString(),
+      timestamp: study.timestamp || Date.now(),
+    },
+  };
+}
+
+export async function exportStudyPackageFile(
+  study: GeneratedStudy
+): Promise<'shared' | 'downloaded' | 'cancelled'> {
+  const pkg = buildTransferPackage(study);
+  const json = JSON.stringify(pkg, null, 2);
+  const filename = `${sanitizeFilenameBase(study.title)}.jwstudy`;
+  const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+
+  try {
+    const file = new File([blob], filename, { type: 'application/json' });
+    if (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function' &&
+      typeof navigator.canShare === 'function' &&
+      navigator.canShare({ files: [file] })
+    ) {
+      await navigator.share({
+        title: `JW Study — ${study.title}`,
+        text: `Étude prête à importer dans JW Study : ${study.title}`,
+        files: [file],
+      });
+      return 'shared';
+    }
+  } catch (err: any) {
+    if (err?.name === 'AbortError') return 'cancelled';
+  }
+
+  saveAs(blob, filename);
+  return 'downloaded';
+}
+
+export async function createStudyTransferLink(study: GeneratedStudy): Promise<{
+  url: string;
+  isLong: boolean;
+}> {
+  const pkg = buildTransferPackage(study);
+  const payload = await compressUtf8(JSON.stringify(pkg));
+  const baseUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname}`
+      : '';
+  const url = `${baseUrl}${HASH_PREFIX}${payload}`;
+  return {
+    url,
+    isLong: url.length > MAX_RECOMMENDED_LINK_LENGTH,
+  };
+}
+
+export async function createStudyTransferCode(study: GeneratedStudy): Promise<{
+  code: string;
+  isLong: boolean;
+}> {
+  const pkg = buildTransferPackage(study);
+  const payload = await compressUtf8(JSON.stringify(pkg));
+  const code = `${CODE_PREFIX}${payload}`;
+  return {
+    code,
+    isLong: code.length > MAX_RECOMMENDED_LINK_LENGTH,
+  };
+}
+
+const VALID_TYPES = new Set(['WATCHTOWER', 'MINISTRY', 'PREDICATION', 'RECHERCHES', 'DISCOURS']);
+
+function inferCategory(study: Partial<GeneratedStudy>): HistoryCategory {
+  if (study.category) return study.category;
+  if (study.type === 'WATCHTOWER') return 'tour_de_garde';
+  if (study.type === 'RECHERCHES') return 'recherches';
+  if (study.type === 'DISCOURS') return 'discours_normal';
+  if (study.type === 'PREDICATION' && study.preachingType) {
+    return `predication_${study.preachingType}` as HistoryCategory;
+  }
+  return 'cahier_vie_et_ministere';
+}
+
+function validateAndNormalizeStudy(raw: any): GeneratedStudy {
+  const candidate =
+    raw && raw.format === TRANSFER_FORMAT && raw.study ? raw.study : raw;
+
+  if (!candidate || typeof candidate !== 'object') {
+    throw new Error('Format de transfert JW Study invalide.');
+  }
+  const type = String(candidate.type || '').toUpperCase();
+  if (!VALID_TYPES.has(type)) {
+    throw new Error("Type d'étude non reconnu dans le fichier de transfert.");
+  }
+  const content = String(candidate.content || '').trim();
+  if (!content) {
+    throw new Error("L'étude transférée ne contient aucun texte.");
+  }
+
+  return {
+    id: String(candidate.id || `import_${Date.now()}`),
+    type: type as GeneratedStudy['type'],
+    title: String(candidate.title || 'Étude importée').trim(),
+    date: String(candidate.date || new Date().toISOString()),
+    url: candidate.url,
+    content,
+    timestamp: Number(candidate.timestamp) || Date.now(),
+    part: candidate.part,
+    preachingType: candidate.preachingType,
+    category: inferCategory({ ...candidate, type: type as GeneratedStudy['type'] }),
+    rawSources: Array.isArray(candidate.rawSources) ? candidate.rawSources : undefined,
+    aiExplanation: typeof candidate.aiExplanation === 'string' ? candidate.aiExplanation : undefined,
+  };
+}
+
+export async function decodeStudyTransfer(rawInput: string): Promise<GeneratedStudy> {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) {
+    throw new Error('Veuillez coller un lien, un code ou charger un fichier .jwstudy.');
+  }
+
+  let jsonStr = '';
+
+  const hashIdx = trimmed.indexOf(HASH_PREFIX);
+  if (hashIdx >= 0) {
+    const encoded = trimmed.slice(hashIdx + HASH_PREFIX.length).split('&')[0].trim();
+    jsonStr = await decompressUtf8(encoded);
+  } else if (trimmed.startsWith(CODE_PREFIX)) {
+    const encoded = trimmed.slice(CODE_PREFIX.length).trim();
+    jsonStr = await decompressUtf8(encoded);
+  } else if (trimmed.startsWith('{')) {
+    jsonStr = trimmed;
+  } else {
+    throw new Error('Format non reconnu. Collez un lien #jwimport=, un code JWSTUDY1: ou importez un fichier .jwstudy.');
+  }
+
+  let parsed: any;
+  try {
+    parsed = JSON.parse(jsonStr);
+  } catch {
+    throw new Error('Les données de transfert sont corrompues ou incomplètes.');
+  }
+
+  return validateAndNormalizeStudy(parsed);
+}
+
+export function importStudyIntoHistory(incoming: GeneratedStudy): GeneratedStudy {
+  const existing = getHistory();
+  const hasIdConflict = existing.some((s) => s.id === incoming.id && s.content !== incoming.content);
+  const studyToSave: GeneratedStudy = hasIdConflict
+    ? {
+        ...incoming,
+        id: `import_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      }
+    : incoming;
+
+  saveToHistory(studyToSave);
+  return studyToSave;
+}
+
+export function extractHashImportPayload(hash: string): string | null {
+  if (!hash || !hash.includes(HASH_PREFIX)) return null;
+  return hash;
+}

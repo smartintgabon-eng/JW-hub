@@ -45,9 +45,9 @@ const getLocalizedText = (settings: AppSettings, key: string) => {
       'es': 'Analizando resultados y generando explicación...'
     },
     'generationFailed': {
-      'fr': 'Échec de la génération. Quotas Gemini?',
-      'en': 'Generation failed. Gemini quotas?',
-      'es': 'La generación falló. ¿Cuotas de Gemini?'
+      'fr': 'Échec de la génération. Veuillez réessayer dans quelques instants.',
+      'en': 'Generation failed. Please try again in a moment.',
+      'es': 'La generación falló. Inténtelo de nuevo en unos instantes.'
     },
     'searchArticle': {
       'fr': 'Chercher l\'article',

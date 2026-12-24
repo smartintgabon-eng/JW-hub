@@ -100,10 +100,10 @@ const extractApiErrorMessage = async (response: Response): Promise<string> => {
   }
 
   if (response.status === 429) {
-    return "⚠️ Quota Gemini temporairement atteint (429). Veuillez patienter 30 à 60 secondes avant de réessayer.";
+    return "⚠️ Limite temporaire atteinte (429). Veuillez patienter 30 à 60 secondes avant de réessayer.";
   }
   if (response.status === 503) {
-    return "⚠️ Surcharge temporaire des serveurs Gemini (503). Veuillez réessayer dans quelques secondes.";
+    return "⚠️ Service temporairement surchargé (503). Veuillez réessayer dans quelques secondes.";
   }
   return `Erreur serveur (${response.status}).`;
 };

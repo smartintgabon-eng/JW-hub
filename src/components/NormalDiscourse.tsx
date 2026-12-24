@@ -154,7 +154,7 @@ const NormalDiscourse: React.FC<NormalDiscourseProps> = ({ settings, setGlobalLo
               <div className={`w-6 h-6 rounded-md flex items-center justify-center border ${generateTheme ? 'bg-[var(--btn-color)] border-[var(--btn-color)]' : 'border-white/20'}`}>
                 {generateTheme && <span className="text-[var(--btn-text)] text-sm">✓</span>}
               </div>
-              <span className="text-sm font-bold">Laisser l&apos;IA générer le thème</span>
+              <span className="text-sm font-bold">Proposer un thème automatiquement</span>
             </div>
 
             {!generateTheme ? (

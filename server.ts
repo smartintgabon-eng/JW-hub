@@ -15,6 +15,7 @@ if (preInjectedGeminiKey) {
 import searchContentHandler from './api/search-content.js';
 import generateContentHandler from './api/generate-content.js';
 import getColorHandler from './api/get-color.js';
+import formatExportHandler from './api/format-export.js';
 
 // Vercel Packages Integration (as requested)
 import { put } from '@vercel/blob';
@@ -59,6 +60,7 @@ async function startServer() {
   app.post('/api/search-content', wrapApiRoute(searchContentHandler));
   app.post('/api/generate-content', wrapApiRoute(generateContentHandler));
   app.post('/api/get-color', wrapApiRoute(getColorHandler));
+  app.post('/api/format-export', wrapApiRoute(formatExportHandler));
 
   // Dummy endpoint to demonstrate Vercel packages integration
   app.get('/api/vercel-status', async (req, res) => {

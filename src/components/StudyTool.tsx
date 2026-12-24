@@ -24,14 +24,14 @@ const getLocalizedText = (settings: AppSettings, key: string) => {
       'es': 'Enlace secundario (ej. para estudio de libro)...'
     },
     'manualTextPlaceholderWatchtower': {
-      'fr': 'Collez ici le texte intégral de l\'article de la Tour de Garde (copié directement depuis jw.org). L\'IA utilisera cette source en priorité.',
-      'en': 'Paste here the full Watchtower article text (copied directly from jw.org). AI will prioritize this source.',
-      'es': 'Pegue aquí el texto completo del artículo de La Atalaya (copiado directamente de jw.org). La IA priorizará esta fuente.'
+      'fr': 'Collez ici le texte intégral de l\'article de la Tour de Garde (copié directement depuis jw.org). Cette source sera utilisée en priorité.',
+      'en': 'Paste here the full Watchtower article text (copied directly from jw.org). This source will be prioritized.',
+      'es': 'Pegue aquí el texto completo del artículo de La Atalaya (copiado directamente de jw.org). Esta fuente tendrá prioridad.'
     },
     'manualTextPlaceholderMinistry': {
-      'fr': 'Collez ici le texte intégral de l\'article du Cahier (copié directement depuis jw.org). L\'IA utilisera cette source en priorité.',
-      'en': 'Paste here the full Ministry Workbook article text (copied directly from jw.org). AI will prioritize this source.',
-      'es': 'Pegue aquí el texto completo del artículo del Cuaderno (copiado directamente de jw.org). La IA priorizará esta fuente.'
+      'fr': 'Collez ici le texte intégral de l\'article du Cahier (copié directement depuis jw.org). Cette source sera utilisée en priorité.',
+      'en': 'Paste here the full Ministry Workbook article text (copied directly from jw.org). This source will be prioritized.',
+      'es': 'Pegue aquí el texto completo del artículo del Cuaderno (copiado directamente de jw.org). Esta fuente tendrá prioridad.'
     },
     'provideLinkOrText': {
       'fr': 'Veuillez fournir un lien ou du texte manuel.',
@@ -64,9 +64,9 @@ const getLocalizedText = (settings: AppSettings, key: string) => {
       'es': 'Error durante la generación.'
     },
     'generationFailed': {
-      'fr': 'Échec de la génération. Quotas Gemini?',
-      'en': 'Generation failed. Gemini quotas?',
-      'es': 'La generación falló. ¿Cuotas de Gemini?'
+      'fr': 'Échec de la génération. Veuillez réessayer dans quelques instants.',
+      'en': 'Generation failed. Please try again in a moment.',
+      'es': 'La generación falló. Inténtelo de nuevo en unos instantes.'
     },
     'confirmArticle': {
       'fr': 'Confirmer l\'article',

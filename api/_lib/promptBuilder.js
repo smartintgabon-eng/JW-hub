@@ -241,10 +241,9 @@ ${
 4. **Tableau Synthétique** : Un tableau Markdown clair (\`| Section / Question | Verset Clé | Idée Directrice |\`) résumant l'essentiel de l'étude ou du plan.
 5. **Corps Principal (OBLIGATOIRE POUR CHAQUE QUESTION OU POINT CLÉ)** :
 ${pillarHierarchyBlock}
-6. **Images & Analyse Visuelle Détaillée** (si des images sont extraites ou demandées) : Affiche chaque image (\`![Légende](url)\`) suivie de son analyse visuelle et spirituelle détaillée.
-7. **Accompagnements & Ressources** : Section dédiée regroupant les articles complémentaires, liens vidéos officiels et versets clés demandés.
-8. **Fiche Pratique & Conclusion** (encadré final \`>\` avec points d'action concrets + Révision finale / "Que répondrais-tu ?" si présent dans l'article).
-9. **Sources** : Liste les URLs réelles utilisées.`;
+6. **Intégration Contextuelle des Médias & Citations (PAS regroupés à la fin)** : Si des images (\`![Légende](url)\`), vidéos officielles ou articles complémentaires sont extraits ou demandés, insère **chacun exactement sous la question ou le paragraphe auquel il se rapporte** (avec son analyse visuelle/spirituelle ou son utilité concrète juste en dessous). Ne regroupe PAS les images, vidéos ou citations d'articles à la fin du document.
+7. **Fiche Pratique & Conclusion** (encadré final \`>\` avec points d'action concrets + Révision finale / "Que répondrais-tu ?" si présent dans l'article).
+8. **Sources** : Liste uniquement les URLs réelles utilisées.`;
 
   return `${roleInstruction}
 
@@ -561,7 +560,7 @@ FORMAT DE SORTIE OBLIGATOIRE (MARKDOWN GFM STRICT, ZÉRO BALISE HTML) :
 1. Titre H1 : \`# ${sectionTitle} — ${themeTitle}\` suivi sur la ligne suivante de \`*${today}*\`.
 2. \`> **Fiche Express — ${sectionTitle}**\` (Thème de cette partie, Verset clé, Idée maîtresse).
 3. Développement intégral et exclusif de la section **${sectionTitle}** uniquement.
-4. Accompagnements demandés (images/vidéos réelles si extraites).
+4. **Intégration contextuelle des médias** : insère chaque image, vidéo ou citation d'article pertinente **directement sous le point, l'exposé ou la question correspondante** (ne les regroupe pas à la fin du document).
 5. \`## Sources\` (URLs réelles utilisées) et termine exactement par :
 ${diagnostic}
 
@@ -621,8 +620,40 @@ ${ctx.mainProgram}
 """`;
   };
 
+const buildSectionInlineMediaDirective = (scrapedBundle, contentInclusionBlock, sliceStart = 0, sliceCount = 2) => {
+  if (!contentInclusionBlock) return '';
+  const imgs = Array.isArray(scrapedBundle?.images) ? scrapedBundle.images.slice(sliceStart, sliceStart + sliceCount) : [];
+  const vids = Array.isArray(scrapedBundle?.videos) ? scrapedBundle.videos.slice(sliceStart, sliceStart + sliceCount) : [];
+  const arts = Array.isArray(scrapedBundle?.relatedArticles) ? scrapedBundle.relatedArticles.slice(sliceStart, sliceStart + sliceCount) : [];
+  const lines = [];
+  if (imgs.length > 0 && !compactOnlyFlag(contentInclusionBlock)) {
+    lines.push(
+      `Images à insérer DIRECTEMENT sous le point ou la question correspondante (format Markdown \`![Légende](URL)\` + brève analyse visuelle) :\n${imgs
+        .map((img) => `- ![${img.caption || 'Illustration'}](${img.url})`)
+        .join('\n')}`
+    );
+  }
+  if (vids.length > 0) {
+    lines.push(
+      `Vidéos officielles à insérer DIRECTEMENT à l'endroit pertinent de cette section :\n${vids
+        .map((v) => `- [${v.title}](${v.url})${v.duration ? ` (${v.duration})` : ''}`)
+        .join('\n')}`
+    );
+  }
+  if (arts.length > 0 && contentInclusionBlock.includes('Articles Complémentaires')) {
+    lines.push(
+      `Citations d'articles à intégrer au fil des explications :\n${arts
+        .map((a) => `- [${a.title}](${a.url})`)
+        .join('\n')}`
+    );
+  }
+  if (lines.length === 0) return '';
+  return `\nMÉDIAS & CITATIONS À INTÉGRER DANS LE CORPS DE CETTE SECTION (ne jamais les regrouper à la fin) :\n${lines.join('\n')}`;
+};
+
   const makeJoyauxPrompt = (compact = false) => {
     const ctx = partitionMinistryContext(scrapedBundle, sourceInput, compact);
+    const mediaHint = buildSectionInlineMediaDirective(scrapedBundle, contentInclusionBlock, 0, 2);
     return `${baseHeader}
 
 MISSION UNIQUE : Rédige UNIQUEMENT la section complète **## JOYAUX DE LA PAROLE DE DIEU** (ne rédige ni Applique-toi au ministère ni Vie chrétienne).
@@ -634,6 +665,7 @@ EXIGENCES IMPÉRATIVES (AUCUNE OMISSION TOLÉRÉE) :
    - **B. Question ouverte sur la lecture hebdomadaire** (*"Quelles perles spirituelles avez-vous tirées de la lecture de la Bible de cette semaine ?"*) : NE LA SAUTE JAMAIS ! Propose **4 perles spirituelles distinctes et riches** tirées des chapitres de la lecture de la Bible de la semaine (avec versets précis et leçons tirées).
    - ${fourPillarFormat}
 3. **3. Lecture de la Bible (4 min)** : Indique le passage exact et résume les conseils pratiques issus de la leçon \`th\` scrappée.
+${mediaHint}
 
 CONTENU & RÉFÉRENCES JOYAUX / PERLES :
 """
@@ -643,6 +675,7 @@ ${ctx.joyauxContext}
 
   const makeAppliquePrompt = (compact = false) => {
     const ctx = partitionMinistryContext(scrapedBundle, sourceInput, compact);
+    const mediaHint = buildSectionInlineMediaDirective(scrapedBundle, contentInclusionBlock, 2, 2);
     return `${baseHeader}
 
 MISSION UNIQUE : Rédige UNIQUEMENT la section complète **## APPLIQUE-TOI AU MINISTÈRE** (ne rédige ni Joyaux ni Vie chrétienne).
@@ -661,6 +694,7 @@ EXIGENCES IMPÉRATIVES — TRAITER CHAQUE EXPOSÉ SANS EXCEPTION :
        - [Conseil oral pour réussir l'exposé avec naturel.]
      o **Applications :**
        - [Mise en pratique directe en prédication.]
+${mediaHint}
 
 PROGRAMME & LEÇONS LMD SCRAPPÉES :
 """
@@ -670,6 +704,7 @@ ${ctx.appliqueContext}
 
   const makeViePrompt = (compact = false) => {
     const ctx = partitionMinistryContext(scrapedBundle, sourceInput, compact);
+    const mediaHint = buildSectionInlineMediaDirective(scrapedBundle, contentInclusionBlock, 4, 2);
     return `${baseHeader}
 
 MISSION UNIQUE : Rédige UNIQUEMENT la section complète **## VIE CHRÉTIENNE** (incluant TOUTES les parties locales/vidéo ET l'**Étude biblique de l'assemblée** avec le contenu intégral de ses sous-liens).
@@ -683,6 +718,7 @@ EXIGENCES IMPÉRATIVES — ZÉRO RÉPONSE PARTIELLE, ZÉRO QUESTION OMISE :
    - Si le sous-lien couvre **plusieurs histoires, chapitres ou sections** (ex: Histoire 58 ET Histoire 59), traite-les **TOUTES séparément dans l'ordre**, sans jamais abréger la fin.
    - Repère **ABSOLUMENT TOUTES les questions** figurant dans le sous-article — même lorsqu'elles sont nombreuses (*Questions :*, *Question de réflexion*, *Pour aller plus loin* 1, 2, 3, 4..., *Tire des leçons*, *Élargis ta réflexion*, etc.) — et réponds à **CHACUNE individuellement** sans en regrouper ni en omettre aucune !
    - ${fourPillarFormat}
+${mediaHint}
 
 PROGRAMME & SOUS-ARTICLES VIE CHRÉTIENNE / ÉTUDE BIBLIQUE SCRAPPÉS :
 """
@@ -823,10 +859,35 @@ ${introSafe(compact)}
 ${blocks.chunks.map((c) => `[${c.label}]\n${c.text.substring(0, compact ? 260 : 500)}`).join('\n\n')}
 """`;
 
-  const chunkPromptFactories = blocks.chunks.map((chunk) => ({
+  const allImages = Array.isArray(scrapedBundle?.images) ? scrapedBundle.images.slice(0, 6) : [];
+  const allVideos = Array.isArray(scrapedBundle?.videos) ? scrapedBundle.videos.slice(0, 6) : [];
+  const chunkCount = Math.max(1, blocks.chunks.length);
+
+  const chunkPromptFactories = blocks.chunks.map((chunk, chunkIdx) => ({
     label: chunk.label,
     makePrompt: (compact = false) => {
       const chunkText = compact ? chunk.text.substring(0, 4200) : chunk.text;
+      const chunkImgs = allImages.filter((_, idx) => idx % chunkCount === chunkIdx);
+      const chunkVids = allVideos.filter((_, idx) => idx % chunkCount === chunkIdx);
+      const inlineMediaLines = [];
+      if (contentInclusionBlock && !compactOnlyFlag(contentInclusionBlock) && chunkImgs.length > 0) {
+        inlineMediaLines.push(
+          `Images à insérer directement SOUS la question ou le paragraphe le plus pertinent de ce bloc (format \`![Légende](URL)\` + brève analyse visuelle) :\n${chunkImgs
+            .map((img) => `- ![${img.caption || 'Illustration'}](${img.url})`)
+            .join('\n')}`
+        );
+      }
+      if (contentInclusionBlock && chunkVids.length > 0) {
+        inlineMediaLines.push(
+          `Vidéos officielles à insérer directement sous la question correspondante de ce bloc :\n${chunkVids
+            .map((v) => `- [${v.title}](${v.url})${v.duration ? ` (${v.duration})` : ''}`)
+            .join('\n')}`
+        );
+      }
+      const inlineMediaDirective =
+        inlineMediaLines.length > 0
+          ? `\n\nMÉDIAS CONTEXTUELS DE CE BLOC (à intégrer au bon endroit, PAS à la fin de l'article) :\n${inlineMediaLines.join('\n')}`
+          : '';
       const reviewBlock =
         chunk.isLast && blocks.reviewSection
           ? `\n\nENCADRÉ FINAL DE RÉVISION À TRAITER EN FIN DE BLOC :\n"""\n${blocks.reviewSection.substring(0, compact ? 1500 : 3500)}\n"""`
@@ -850,7 +911,7 @@ EXIGENCES IMPÉRATIVES — COUVERTURE 100 % INTÉGRALE DE CE BLOC :
   o **Commentaires :**
     - [Explication orale naturelle et fluide prête à être donnée à main levée.]
   o **Applications :**
-    - [Application concrète et personnelle au quotidien.]${reviewInstruction}
+    - [Application concrète et personnelle au quotidien.]${reviewInstruction}${inlineMediaDirective}
 
 CONTEXTE INTRODUCTIF DE L'ARTICLE :
 """
@@ -881,36 +942,11 @@ ${chunkText}
 }
 
 function buildStudyFooterMarkdown({
-  scrapedBundle,
-  contentInclusionBlock,
   urlList,
   conclusionText,
   diagnostic,
 }) {
-  const mediaSection = contentInclusionBlock
-    ? `## Accompagnements & Médias Officiels\n\n${
-        scrapedBundle?.images?.length > 0 && !compactOnlyFlag(contentInclusionBlock)
-          ? scrapedBundle.images
-              .slice(0, 6)
-              .map((img) => `![${img.caption || 'Illustration JW.org'}](${img.url})`)
-              .join('\n\n') + '\n\n'
-          : ''
-      }${
-        scrapedBundle?.videos?.length > 0
-          ? `### Vidéos JW.org associées\n${scrapedBundle.videos
-              .slice(0, 6)
-              .map(
-                (v) =>
-                  `- [${v.title}](${v.url})${v.duration ? ` (${v.duration})` : ''}${
-                    v.files?.[0]?.url ? ` — [Télécharger MP4](${v.files[0].url})` : ''
-                  }`
-              )
-              .join('\n')}\n\n`
-          : ''
-      }`
-    : '';
-
-  return `${mediaSection}> **Fiche Pratique & Conclusion**
+  return `> **Fiche Pratique & Conclusion**
 > - **À retenir :** ${conclusionText}
 
 ## Sources
@@ -936,6 +972,7 @@ export function buildDiscoursePrompt({
   scrapedBundle = null,
   contentInclusionBlock = '',
   diagnostic = 'Diagnostic : [Discours]',
+  songbookCatalog = [],
 }) {
   const siteCfg = getSiteConfig(lang);
   const urlList = scrapedBundle?.urls?.length > 0 ? scrapedBundle.urls : [siteCfg.wolHome];
@@ -948,6 +985,20 @@ export function buildDiscoursePrompt({
     contextBlocks.push(`NOTES ET RESSOURCES COMPLÉMENTAIRES :\n"""\n${scrapedBundle.groundedSummary}\n"""`);
   }
   const sourceContext = contextBlocks.join('\n\n');
+
+  const songbookHubUrl =
+    lang === 'en'
+      ? 'https://www.jw.org/en/library/music-songs/sing-out-joyfully/'
+      : lang === 'es'
+        ? 'https://www.jw.org/es/biblioteca/musica-canciones/cantemos-con-gozo/'
+        : 'https://www.jw.org/fr/biblioth%C3%A8que/musique-chansons/chantons-joyeusement/';
+
+  const songsBlock =
+    Array.isArray(songbookCatalog) && songbookCatalog.length > 0
+      ? `RÉPERTOIRE OFFICIEL « CHANTONS JOYEUSEMENT POUR JÉHOVAH ! » (${songbookCatalog.length} cantiques réels — CHOISIS EXCLUSIVEMENT dans cette liste exacte, n'invente JAMAIS un numéro ni un titre) :\n${songbookCatalog
+          .map((s) => `${s.number}. ${s.title} | Lien: ${s.url}`)
+          .join('\n')}`
+      : `RECUEIL « CHANTONS JOYEUSEMENT » : ${songbookHubUrl} (si la liste complète n'est pas disponible, renvoie vers ce lien officiel sans jamais inventer de numéro de cantique incertain).`;
 
   const reinforceList = Array.isArray(pointsToReinforce)
     ? pointsToReinforce.filter(Boolean)
@@ -983,6 +1034,8 @@ PARAMÈTRES DU DISCOURS :
 - Préférences utilisateur : ${userPreferences || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.'}
 ${specialDirectives}
 
+${songsBlock}
+
 ${sourceContext}
 
 ACCOMPAGNEMENTS & VERSIONS DEMANDÉES :
@@ -991,21 +1044,33 @@ ${contentInclusionBlock || '- Cite avec exactitude les versets clés issus de la
 INTERDICTIONS ABSOLUES (TRÈS IMPORTANT) :
 - N'utilise **JAMAIS** le Modèle à 3 Piliers dans cette réponse : INTERDICTION TOTALE d'écrire \`o **Réponses (Informations Clés) :**\`, \`o **Commentaires :**\` ou \`o **Applications :**\`.
 - N'ajoute ni \`## Sommaire\`, ni \`> **Fiche Express**\`, ni \`## Tableau Synthétique\`.
+- NE regroupe **JAMAIS** les images, vidéos ou citations d'articles à la fin du discours dans une section \`## Ressources & Médias Associés\` : insère-les **directement à l'endroit exact** du discours où ils renforcent le mieux la présentation.
 - Zéro métadiscours introductif du type "Voici votre discours".
 
 STRUCTURE OBLIGATOIRE DU RENDU (MARKDOWN GFM STRICT, ZÉRO BALISE HTML) :
 1. **En-tête** :
    \`# ${themeTitle}\`
    \`*${today} — Discours (${discoursType || 'normal'}) • Durée : ${time || 'standard'}*\`
-2. **## Plan Concis du Discours** :
-   - Présente un **plan structuré, clair et concis** découpé par grandes parties avec le minutage indicatif (Introduction, Points principaux numérotés 1, 2, 3..., Conclusion).
+2. **Encadré Cantique d'ouverture (OBLIGATOIRE AVANT LE PLAN)** :
+   Choisis le cantique de *Chantons joyeusement* le plus adapté au thème exact du discours :
+   \`> **Cantique d'ouverture**\`
+   \`> - **Cantique n° [NUMÉRO] :** « [TITRE EXACT] » — [Écouter sur Chantons joyeusement](LIEN_EXACT)\`
+   \`> - **Formule d'introduction :** « [Formule habituelle d'assemblée pour inviter l'auditoire à se lever et chanter ce cantique avant de commencer, suivie d'une courte transition vers le thème.] »\`
+3. **## Plan Concis du Discours** :
+   - Présente un **plan structuré, clair et concis** découpé par grandes parties avec le minutage indicatif (Introduction avec mention du cantique d'ouverture, Points principaux numérotés 1, 2, 3..., Conclusion et cantique de fin).
    - Sous chaque grande partie, liste uniquement les **idées clés essentielles** en puces brèves avec les **versets bibliques clés à lire** (*Traduction du monde nouveau*).
-3. **## Discours Complet** :
+4. **## Discours Complet** :
    - Rédige le **texte intégral du discours mot pour mot**, naturel, fluide et vivant, prêt à être prononcé devant l'auditoire du début à la fin.
+   - **Ouverture obligatoire** : dès les toutes premières phrases du discours, mentionne naturellement le **cantique d'ouverture** que l'auditoire vient de chanter (numéro et titre ou message clé) pour introduire le thème !
    - Suis fidèlement l'ordre du plan concis (Introduction accrocheuse -> Développement de chaque point principal avec transitions naturelles, illustrations parlantes, lecture et **explication claire des versets bibliques** -> Conclusion motivante et pratique).
+   - **Médias & citations intégrés dans le fil du discours** : si des images (\`![Légende](URL)\`), vidéos ou citations d'articles sont disponibles/demandées, insère-les **exactement au paragraphe du discours** où l'orateur peut les projeter, montrer la vidéo ou citer l'article.
    - Adapte la densité du texte rédigé exactement à la durée prévue (${time || 'standard'}).
-${contentInclusionBlock && !compactOnlyFlag(contentInclusionBlock) ? '4. **## Ressources & Médias Associés** : Intègre uniquement si des images, vidéos ou articles complémentaires ont été demandés/fournis.' : ''}
-${scrapedBundle?.urls?.length > 0 ? `5. **## Sources** :\n${urlList.map((u) => `- ${u}`).join('\n')}` : ''}
+5. **Encadré Cantique de fin (OBLIGATOIRE POUR CONCLURE)** :
+   Choisis un **AUTRE cantique** de *Chantons joyeusement* (différent du cantique d'ouverture) adapté pour conclure le discours :
+   \`> **Cantique de fin**\`
+   \`> - **Cantique n° [NUMÉRO] :** « [TITRE EXACT] » — [Écouter sur Chantons joyeusement](LIEN_EXACT)\`
+   \`> - **Formule de conclusion :** « [Formule habituelle d'assemblée pour introduire ce dernier cantique en conclusion du discours.] »\`
+${scrapedBundle?.urls?.length > 0 ? `6. **## Sources** :\n${urlList.map((u) => `- ${u}`).join('\n')}\n- [Recueil Chantons joyeusement](${songbookHubUrl})` : `6. **## Sources** :\n- [Recueil Chantons joyeusement](${songbookHubUrl})`}
 
 Termine à la toute fin par la ligne exacte :
 ${diagnostic}`;

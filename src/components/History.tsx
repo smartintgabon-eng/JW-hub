@@ -1,13 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
-  History as HistoryIcon, Trash2, ChevronLeft, ChevronRight, FileText, Minimize2, Maximize2, FileSignature, Download
+  History as HistoryIcon, Trash2, ChevronLeft, ChevronRight, FileText, Minimize2, Maximize2, Download, Send, Upload
 } from 'lucide-react';
 import { GeneratedStudy, AppSettings } from '../types.ts'; 
-import { deleteFromHistory } from '../utils/storage.ts'; 
-import saveAs from 'file-saver'; 
-import { Document, Paragraph, TextRun, Packer, AlignmentType, HeadingLevel } from 'docx'; 
+import { deleteFromHistory, getHistory } from '../utils/storage.ts'; 
 import { getContrastTextColor } from '../utils/colorUtils.ts';
-import html2pdf from 'html2pdf.js';
+import { redistributeMediaInline } from '../utils/mediaInlineUtils.ts';
+import ExportShareModal from './ExportShareModal.tsx';
+import ImportStudyModal from './ImportStudyModal.tsx';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
@@ -34,7 +34,8 @@ const getLocalizedText = (settings: AppSettings, key: string) => {
     'articleTypeMinistry': { 'fr': 'Cahier de Réunion', 'en': 'Meeting Workbook', 'es': 'Cuaderno de Reuniones' },
     'articleTypePredication': { 'fr': 'Prédication', 'en': 'Preaching', 'es': 'Predicación' },
     'articleTypeRecherches': { 'fr': 'Recherches', 'en': 'Research', 'es': 'Búsquedas' },
-    'generatedOn': { 'fr': 'Généré le', 'en': 'Generated on', 'es': 'Generado el' }, // New key for generated date
+    'articleTypeDiscours': { 'fr': 'Discours', 'en': 'Talk', 'es': 'Discurso' },
+    'generatedOn': { 'fr': 'Généré le', 'en': 'Generated on', 'es': 'Generado el' },
   };
   return texts[key]?.[settings.language] || texts[key]?.['fr'];
 };
@@ -73,6 +74,14 @@ const SafeStudyImage: React.FC<SafeStudyImageProps> = ({ src, alt }) => {
 const History: React.FC<Props> = ({ history, setHistory, settings }) => {
   const [selectedStudy, setSelectedStudy] = useState<GeneratedStudy | null>(null);
   const [readingMode, setReadingMode] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportModalTab, setExportModalTab] = useState<'export' | 'transfer'>('export');
+  const [importModalOpen, setImportModalOpen] = useState(false);
+
+  const displayContent = useMemo(
+    () => (selectedStudy ? redistributeMediaInline(selectedStudy) : ''),
+    [selectedStudy]
+  );
 
   useEffect(() => {
     if (readingMode) document.body.classList.add('reading-mode-active');
@@ -116,334 +125,16 @@ const History: React.FC<Props> = ({ history, setHistory, settings }) => {
     return "Nouvelle Étude";
   };
 
-  // Helper for DOCX to format text with Markdown-like bold/italic
-  const formatTextRunForDocx = (text: string, defaultTextColor: string) => {
-    const children: TextRun[] = [];
-    const boldItalicRegex = /\*\*\*(.*?)\*\*\*/g; // Combined bold/italic
-    const boldRegex = /\*\*(.*?)\*\*/g;
-    const italicRegex = /\*(.*?)\*/g;
-
-
-    let match;
-
-    const segments: { text: string, bold?: boolean, italics?: boolean }[] = [];
-    let tempLastIndex = 0;
-
-    // First pass for combined bold/italic
-    while ((match = boldItalicRegex.exec(text)) !== null) {
-      if (match.index > tempLastIndex) {
-        segments.push({ text: text.substring(tempLastIndex, match.index) });
-      }
-      segments.push({ text: match[1], bold: true, italics: true });
-      tempLastIndex = boldItalicRegex.lastIndex;
-    }
-    if (tempLastIndex < text.length) {
-      segments.push({ text: text.substring(tempLastIndex) });
-    }
-
-    // Second pass for bold and italic on remaining segments
-    const finalSegments: { text: string, bold?: boolean, italics?: boolean }[] = [];
-    for (const segment of segments) {
-      if (segment.bold && segment.italics) { // Already processed bold/italic
-        finalSegments.push(segment);
-        continue;
-      }
-
-      let innerTempLastIndex = 0;
-      let innerMatch;
-      const subSegments: { text: string, bold?: boolean, italics?: boolean }[] = [];
-
-      // Process bold within current segment
-      while ((innerMatch = boldRegex.exec(segment.text)) !== null) {
-        if (innerMatch.index > innerTempLastIndex) {
-          subSegments.push({ text: segment.text.substring(innerTempLastIndex, innerMatch.index) });
-        }
-        subSegments.push({ text: innerMatch[1], bold: true });
-        innerTempLastIndex = boldRegex.lastIndex;
-      }
-      if (innerTempLastIndex < segment.text.length) {
-        subSegments.push({ text: segment.text.substring(innerTempLastIndex) });
-      }
-
-      // Process italic on sub-segments that are not bold
-      for (const subSegment of subSegments) {
-        if (subSegment.bold) {
-          finalSegments.push(subSegment);
-          continue;
-        }
-        let superInnerTempLastIndex = 0;
-        let superInnerMatch;
-        while ((superInnerMatch = italicRegex.exec(subSegment.text)) !== null) {
-          if (superInnerMatch.index > superInnerTempLastIndex) {
-            finalSegments.push({ text: subSegment.text.substring(superInnerTempLastIndex, superInnerMatch.index) });
-          }
-          finalSegments.push({ text: superInnerMatch[1], italics: true });
-          superInnerTempLastIndex = italicRegex.lastIndex;
-        }
-        if (superInnerTempLastIndex < subSegment.text.length) {
-          finalSegments.push({ text: subSegment.text.substring(superInnerTempLastIndex) });
-        }
-      }
-    }
-
-    for (const segment of finalSegments) {
-      children.push(new TextRun({
-        text: segment.text,
-        bold: segment.bold,
-        italics: segment.italics,
-        color: defaultTextColor,
-      }));
-    }
-    return children;
-  };
-
-
-  const exportToDocx = async (study: GeneratedStudy) => {
-    if (!study.content) return alert(getLocalizedText(settings, 'emptyContent'));
-
-    // Always use black text for DOCX as background is white by default
-    const defaultTextColor = '000000';
-    const btnColor = (settings.btnColor).replace('#', '');
-
-    const docChildren = [
-      new Paragraph({
-        alignment: AlignmentType.CENTER,
-        spacing: { after: 240 },
-        children: [new TextRun({ text: getStudyTitle(study), color: defaultTextColor, size: 48, bold: true })]
-      }),
-      new Paragraph({
-        alignment: AlignmentType.CENTER,
-        spacing: { after: 360 },
-        children: [new TextRun({ text: `${getLocalizedText(settings, 'generatedOn')}: ${getStudyDate(study)}`, color: defaultTextColor, size: 24, italics: true })]
-      }),
-    ];
-
-    const isLegacyRecherches =
-      study.type === 'RECHERCHES' &&
-      study.content.includes('NOM :') &&
-      !study.content.includes('## ');
-
-    if (isLegacyRecherches) {
-      // Parse and format for legacy RECHERCHES type
-      study.content.split('NOM :').forEach((block, i) => {
-        if (!block.trim() && i === 0) return;
-        if (!block.trim()) return;
-
-        const lines = block.split('\n');
-        const name = lines[0].trim();
-        const linkLine = lines.find(l => l.includes('LIEN :')) || '';
-        const link = linkLine.replace('LIEN :', '').trim();
-        const explanationLines = lines.filter(l => l.includes('EXPLICATION :'));
-        const explanation = explanationLines.map(l => l.replace('EXPLICATION :', '').trim()).join('\n');
-
-        if (name) {
-          docChildren.push(new Paragraph({
-            children: [new TextRun({ text: `NOM : ${name}`, bold: true, color: btnColor, size: 32 })],
-            spacing: { before: 360, after: 120 },
-            heading: HeadingLevel.HEADING_3,
-          }));
-        }
-        if (link) {
-          docChildren.push(new Paragraph({
-            children: [
-              new TextRun({ text: 'LIEN : ', bold: true, color: defaultTextColor }),
-              new TextRun({ text: link, italics: true, color: defaultTextColor })
-            ],
-            spacing: { after: 60 },
-          }));
-        }
-        if (explanation) {
-          docChildren.push(new Paragraph({
-            children: [new TextRun({ text: 'EXPLICATION : ', bold: true, color: defaultTextColor })],
-            spacing: { after: 60 },
-          }));
-          explanation.split('\n').forEach(expLine => {
-            docChildren.push(new Paragraph({
-              children: formatTextRunForDocx(expLine, defaultTextColor),
-              spacing: { after: 60 }
-            }));
-          });
-        }
-      });
-    } else {
-      // Structured Markdown formatting for all study types
-      study.content.split('\n').forEach(line => {
-        const trimmed = line.trim();
-        if (!trimmed) {
-          docChildren.push(new Paragraph({ text: '', spacing: { after: 60 } }));
-          return;
-        }
-        if (/^\|[\s:-]+\|$/.test(trimmed)) {
-          return; // Skip markdown table separator rows
-        }
-
-        if (trimmed.startsWith('## ')) {
-          docChildren.push(new Paragraph({
-            children: [new TextRun({ text: trimmed.replace(/^##\s*/, ''), bold: true, color: btnColor, size: 34 })],
-            spacing: { before: 320, after: 120 },
-            heading: HeadingLevel.HEADING_2,
-          }));
-        } else if (trimmed.startsWith('### ')) {
-          docChildren.push(new Paragraph({
-            children: [new TextRun({ text: trimmed.replace(/^###\s*/, ''), bold: true, color: btnColor, size: 28 })],
-            spacing: { before: 220, after: 100 },
-            heading: HeadingLevel.HEADING_3,
-          }));
-        } else if (trimmed.startsWith('# ')) {
-          docChildren.push(new Paragraph({
-            children: [new TextRun({ text: trimmed.replace(/^#\s*/, ''), bold: true, color: btnColor, size: 36 })],
-            spacing: { before: 240, after: 120 },
-            heading: HeadingLevel.HEADING_1,
-          }));
-        } else if (trimmed.startsWith('> ')) {
-          docChildren.push(new Paragraph({
-            children: formatTextRunForDocx(trimmed.replace(/^>\s*/, ''), defaultTextColor),
-            indent: { left: 360 },
-            spacing: { before: 80, after: 80 },
-          }));
-        } else if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
-          const cells = trimmed.slice(1, -1).split('|').map(c => c.trim()).join('  |  ');
-          docChildren.push(new Paragraph({
-            children: formatTextRunForDocx(cells, defaultTextColor),
-            spacing: { after: 60 },
-          }));
-        } else if (trimmed.match(/^(JOYAUX DE LA PAROLE DE DIEU|PERLES SPIRITUELLES|APPLIQUE-TOI AU MINISTÈRE|VIE CHRÉTIENNE|ÉTUDE BIBLIQUE DE L'ASSEMBLÉE|QUESTIONS DE RÉVISION|PORTE-EN-PORTE|NOUVELLE VISITE|COURS BIBLIQUE|SUJET|ENTRÉE EN MATIÈRE|MANIÈRE DE FAIRE|CONCLUSION|POINTS À DÉVELOPPER|POINTS PRINCIPAUX|QUESTION POUR REVENIR):/i)) {
-          const labelMatch = trimmed.match(/^(JOYAUX DE LA PAROLE DE DIEU|PERLES SPIRITUELLES|APPLIQUE-TOI AU MINISTÈRE|VIE CHRÉTIENNE|ÉTUDE BIBLIQUE DE L'ASSEMBLÉE|QUESTIONS DE RÉVISION|PORTE-EN-PORTE|NOUVELLE VISITE|COURS BIBLIQUE|SUJET|ENTRÉE EN MATIÈRE|MANIÈRE DE FAIRE|CONCLUSION|POINTS À DÉVELOPPER|POINTS PRINCIPAUX|QUESTION POUR REVENIR):/i);
-          if (labelMatch) {
-            const label = labelMatch[0];
-            const rest = trimmed.substring(label.length).trim();
-            docChildren.push(new Paragraph({
-              children: [
-                new TextRun({ text: label, bold: true, color: btnColor, size: 24 }),
-                ...formatTextRunForDocx(rest, defaultTextColor)
-              ],
-              spacing: { before: 180, after: 90 },
-            }));
-          }
-        } else if (trimmed.startsWith('PARAGRAPHE')) {
-          docChildren.push(new Paragraph({
-            children: [new TextRun({ text: trimmed, bold: true, color: btnColor, size: 28 })],
-            spacing: { before: 180, after: 90 },
-          }));
-        } else if (trimmed.startsWith('VERSET:')) {
-          const [label, ...rest] = trimmed.split(':');
-          docChildren.push(new Paragraph({
-            children: [
-              new TextRun({ text: `${label}: `, bold: true, color: btnColor }),
-              ...formatTextRunForDocx(rest.join(':').trim(), defaultTextColor)
-            ],
-            indent: { left: 360 },
-            spacing: { before: 120, after: 120 },
-          }));
-        } else {
-          docChildren.push(new Paragraph({
-            children: formatTextRunForDocx(trimmed, defaultTextColor),
-            spacing: { after: 60 }
-          }));
-        }
-      });
-    }
-
-    const doc = new Document({ sections: [{ children: docChildren }] });
-    const buffer = await Packer.toBuffer(doc);
-    saveAs(new Blob([buffer]), `${getStudyTitle(study).replace(/[\s\W]+/g, '_')}.docx`);
-  };
-
-  const exportToPdf = async (study: GeneratedStudy) => {
-    if (!study.content) return alert(getLocalizedText(settings, 'emptyContent'));
-    
-    const element = document.getElementById('study-content-to-print');
-    if (!element) return;
-    
-    // We create an isolated iframe to prevent html2canvas from parsing Tailwind v4 oklab colors in the main document stylesheets
-    const iframe = document.createElement('iframe');
-    iframe.style.display = 'none';
-    document.body.appendChild(iframe);
-    
-    const iframeDoc = iframe.contentDocument || iframe.contentWindow?.document;
-    if (!iframeDoc) {
-      document.body.removeChild(iframe);
-      return;
-    }
-    
-    const btnColor = settings.btnColor || '#3b82f6';
-    
-    iframeDoc.open();
-    iframeDoc.write(`
-      <!DOCTYPE html>
-      <html>
-        <head>
-          <style>
-            body { 
-              font-family: 'Inter', Helvetica, Arial, sans-serif; 
-              color: #000000; 
-              padding: 20px 40px; 
-              line-height: 1.6;
-              background: #ffffff;
-            }
-            /* Header styles */
-            header { text-align: center; margin-bottom: 30px; }
-            header span { font-size: 10px; font-weight: 900; letter-spacing: 0.1em; text-transform: uppercase; color: ${btnColor}; opacity: 0.8; }
-            header h1 { font-size: 32px; font-weight: 900; margin: 10px 0; color: #000; letter-spacing: -0.02em; }
-            header p { font-size: 12px; opacity: 0.5; }
-            
-            /* Markdown styles */
-            h1 { font-size: 26px; font-weight: 900; margin-top: 30px; margin-bottom: 15px; color: ${btnColor}; }
-            h2 { font-size: 22px; font-weight: bold; margin-top: 25px; margin-bottom: 12px; color: ${btnColor}; }
-            h3 { font-size: 18px; font-weight: bold; margin-top: 20px; margin-bottom: 10px; color: ${btnColor}; }
-            p { margin-bottom: 15px; font-size: 15px; }
-            strong { font-weight: 900; color: ${btnColor}; }
-            em { font-style: italic; color: #333; }
-            ul { margin-left: 25px; margin-bottom: 15px; list-style-type: disc; }
-            ol { margin-left: 25px; margin-bottom: 15px; list-style-type: decimal; font-weight: bold; color: ${btnColor}; }
-            li { margin-bottom: 6px; font-weight: normal; color: #000; font-size: 15px; }
-            li p { margin-bottom: 4px; }
-            blockquote { border: 1px solid #d4d4d8; background: #f4f4f5; border-radius: 10px; padding: 14px 18px; margin: 18px 0; }
-            table { width: 100%; border-collapse: collapse; margin: 18px 0; font-size: 13px; }
-            th { background: #f4f4f5; color: ${btnColor}; text-align: left; padding: 10px; border: 1px solid #d4d4d8; font-weight: 700; }
-            td { padding: 10px; border: 1px solid #e4e4e7; vertical-align: top; }
-            img { max-width: 100%; border-radius: 12px; margin: 25px auto; display: block; max-height: 400px; object-fit: contain; }
-          </style>
-        </head>
-        <body>
-          <div id="pdf-content">
-            ${element.innerHTML}
-          </div>
-        </body>
-      </html>
-    `);
-    iframeDoc.close();
-
-    try {
-      const opt = {
-        margin:       15,
-        filename:     `${getStudyTitle(study).replace(/[\s\W]+/g, '_')}.pdf`,
-        image:        { type: 'jpeg', quality: 0.98 },
-        html2canvas:  { scale: 2, useCORS: true, logging: false },
-        jsPDF:        { unit: 'mm', format: 'a4', orientation: 'portrait' }
-      };
-      
-      const targetElement = iframeDoc.getElementById('pdf-content');
-      await html2pdf().set(opt).from(targetElement).save();
-    } catch (e) {
-      console.error('Error generating PDF:', e);
-      alert('Une erreur est survenue lors de la création du PDF.');
-    } finally {
-      document.body.removeChild(iframe);
-    }
-  };
-
-
-
   const getStudyTypeLabel = (type: GeneratedStudy['type']) => {
     switch (type) {
       case 'WATCHTOWER': return getLocalizedText(settings, 'articleTypeWatchtower');
       case 'MINISTRY': return getLocalizedText(settings, 'articleTypeMinistry');
       case 'PREDICATION': return getLocalizedText(settings, 'articleTypePredication');
       case 'RECHERCHES': return getLocalizedText(settings, 'articleTypeRecherches');
+      case 'DISCOURS': return getLocalizedText(settings, 'articleTypeDiscours');
       default: return type;
     }
-  }
+  };
 
   const textColor = getContrastTextColor(settings.bgColor || '#f5f5f0');
   const proseClass = textColor === 'white' ? 'prose-invert' : '';
@@ -463,8 +154,26 @@ const History: React.FC<Props> = ({ history, setHistory, settings }) => {
             >
               {readingMode ? <Minimize2 size={20}/> : <Maximize2 size={20}/>}
             </button>
-            <button onClick={() => exportToDocx(selectedStudy)} className="p-3 bg-white/5 rounded-xl border border-white/10 hover:bg-white/10 transition-all"><FileSignature size={20}/></button>
-            <button onClick={() => exportToPdf(selectedStudy)} className="p-3 bg-white/5 rounded-xl border border-white/10 hover:bg-white/10 transition-all"><Download size={20}/></button>
+            <button
+              onClick={() => {
+                setExportModalTab('export');
+                setExportModalOpen(true);
+              }}
+              className="px-3.5 py-2.5 bg-[var(--btn-color)] text-[var(--btn-text)] rounded-xl font-black text-[11px] uppercase tracking-wider flex items-center gap-1.5 hover:opacity-90 transition-all shadow-lg"
+              title="Exporter et partager (PDF, DOC, DOCX, Markdown, JPG)"
+            >
+              <Download size={16} /> <span className="hidden sm:inline">Exporter</span>
+            </button>
+            <button
+              onClick={() => {
+                setExportModalTab('transfer');
+                setExportModalOpen(true);
+              }}
+              className="p-3 bg-white/5 rounded-xl border border-white/10 hover:bg-white/10 transition-all"
+              title="Envoyer vers une autre application JW Study"
+            >
+              <Send size={18} />
+            </button>
             <button onClick={(e) => handleDelete(selectedStudy.id, e)} className="p-3 bg-white/5 rounded-xl border border-white/10 text-red-400 hover:bg-red-400/10 transition-all"><Trash2 size={20}/></button>
           </div>
         </div>
@@ -575,20 +284,40 @@ const History: React.FC<Props> = ({ history, setHistory, settings }) => {
                   img: ({node, ...props}) => <SafeStudyImage {...props} />
                 }}
               >
-                {selectedStudy.content}
+                {displayContent}
               </ReactMarkdown>
             </div>
           )}
         </article>
+
+        <ExportShareModal
+          isOpen={exportModalOpen}
+          initialTab={exportModalTab}
+          onClose={() => setExportModalOpen(false)}
+          study={selectedStudy}
+          displayContent={displayContent}
+          studyTitle={getStudyTitle(selectedStudy)}
+          studyTypeLabel={getStudyTypeLabel(selectedStudy.type)}
+          studyDate={getStudyDate(selectedStudy)}
+          settings={settings}
+        />
       </div>
     );
   }
 
   return (
     <div className="space-y-8 animate-in fade-in duration-500 pb-20 max-w-5xl mx-auto">
-      <h2 className="text-3xl font-black uppercase mb-6 flex items-center gap-3">
-        <HistoryIcon className="text-[var(--btn-color)]" /> {getLocalizedText(settings, 'historyTitle')}
-      </h2>
+      <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+        <h2 className="text-3xl font-black uppercase flex items-center gap-3">
+          <HistoryIcon className="text-[var(--btn-color)]" /> {getLocalizedText(settings, 'historyTitle')}
+        </h2>
+        <button
+          onClick={() => setImportModalOpen(true)}
+          className="px-4 py-2.5 rounded-xl bg-[var(--btn-color)] text-[var(--btn-text)] text-xs font-black uppercase tracking-wider flex items-center gap-2 hover:opacity-90 transition-opacity shadow-lg"
+        >
+          <Upload size={16} /> Importer JW Study
+        </button>
+      </div>
       {history.length === 0 ? (
         <div className="p-20 border-2 border-dashed border-white/5 rounded-[3rem] text-center opacity-20">
           <FileText size={64} className="mx-auto mb-4" />
@@ -608,6 +337,15 @@ const History: React.FC<Props> = ({ history, setHistory, settings }) => {
           ))}
         </div>
       )}
+
+      <ImportStudyModal
+        isOpen={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        onImported={(importedStudy) => {
+          setHistory(getHistory());
+          setSelectedStudy(importedStudy);
+        }}
+      />
     </div>
   );
 };

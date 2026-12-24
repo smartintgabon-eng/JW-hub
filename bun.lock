@@ -25,6 +25,7 @@
         "express": "^4.19.2",
         "file-saver": "^2.0.5",
         "html-to-text": "^9.0.5",
+        "html2canvas": "^1.4.1",
         "html2pdf.js": "^0.14.0",
         "jspdf": "^2.5.1",
         "lucide-react": "^0.395.0",

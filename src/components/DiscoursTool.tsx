@@ -39,7 +39,7 @@ const getLocalizedText = (settings: AppSettings, key: string) => {
     'addEncouragements': { 'fr': 'Ajouter des encouragements (optionnel)', 'en': 'Add encouragements (optional)' },
     'generateDiscours': { 'fr': 'Générer le Discours', 'en': 'Generate Discourse' },
     'generatingDiscours': { 'fr': 'Génération du discours en cours...', 'en': 'Generating discourse...' },
-    'generationFailed': { 'fr': 'Échec de la génération. Quotas Gemini?', 'en': 'Generation failed. Gemini quotas?' },
+    'generationFailed': { 'fr': 'Échec de la génération. Veuillez réessayer dans quelques instants.', 'en': 'Generation failed. Please try again in a moment.' },
     'enterValue': { 'fr': 'Veuillez entrer une valeur.', 'en': 'Please enter a value.' },
     'themeGenerationInProgress': { 'fr': 'Génération du thème en cours...', 'en': 'Generating theme...' },
     'noThemeFound': { 'fr': 'Aucun thème trouvé.', 'en': 'No theme found.' },

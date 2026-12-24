@@ -143,20 +143,8 @@ export function getSafeProxyHttpStatus(error) {
 }
 
 export function formatGeminiUserError(error) {
-  const { httpCode, grpcStatus, rawMessage, modelName, retryDelay, quotaInfo } =
-    parseGoogleErrorDetails(error);
-
-  const shortGoogleMsg = rawMessage
-    .replace(/\s*For more information on this error,.*$/i, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 260);
-
-  const metaParts = [];
-  if (httpCode) metaParts.push(String(httpCode));
-  else if (grpcStatus) metaParts.push(grpcStatus);
-  if (modelName) metaParts.push(modelName);
-  const metaTag = metaParts.length > 0 ? ` (${metaParts.join(' • ')})` : '';
+  const { httpCode, rawMessage } = parseGoogleErrorDetails(error);
+  const codeTag = httpCode ? ` (${httpCode})` : '';
 
   if (
     rawMessage.includes('API_KEY_INVALID') ||
@@ -165,24 +153,18 @@ export function formatGeminiUserError(error) {
     httpCode === 401 ||
     httpCode === 403
   ) {
-    return `⚠️ Erreur Clé API Gemini${metaTag} : ${shortGoogleMsg}. Vérifiez votre clé dans Settings > Secrets.`;
+    return `⚠️ Service momentanément indisponible${codeTag}. Veuillez réessayer plus tard.`;
   }
 
   if (isQuotaError(error)) {
-    const extraDetails = [
-      quotaInfo ? `Métrique: ${quotaInfo}` : '',
-      retryDelay ? `Réessayer dans: ${retryDelay}` : '',
-    ]
-      .filter(Boolean)
-      .join(' | ');
-    return `⚠️ Erreur Quota Gemini${metaTag} : ${shortGoogleMsg}${extraDetails ? ` [${extraDetails}]` : ''}`;
+    return `⚠️ Limite temporaire atteinte${codeTag}. Veuillez patienter quelques instants avant de réessayer.`;
   }
 
   if (isTransientError(error)) {
-    return `⚠️ Surcharge temporaire Gemini${metaTag} : ${shortGoogleMsg || 'Modèle temporairement surchargé. Veuillez réessayer.'}`;
+    return `⚠️ Service temporairement surchargé${codeTag}. Veuillez réessayer dans quelques secondes.`;
   }
 
-  return `⚠️ Erreur Gemini${metaTag} : ${shortGoogleMsg || "Une erreur inattendue s'est produite."}`;
+  return `⚠️ Une erreur inattendue s'est produite${codeTag}. Veuillez réessayer.`;
 }
 
 export function getFromMemoryCache(key) {

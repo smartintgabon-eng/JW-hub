@@ -11,7 +11,7 @@ import {
   getSafeProxyHttpStatus,
   formatGeminiUserError,
 } from './_lib/geminiClient.js';
-import { searchAndScrapeJW, normalizeDirectUrls } from './_lib/jwScraper.js';
+import { searchAndScrapeJW, normalizeDirectUrls, fetchSongbookCatalog } from './_lib/jwScraper.js';
 import {
   buildContentInclusionBlock,
   buildUltraStructuredTemplate,
@@ -304,6 +304,16 @@ Le thème doit être court (moins de 10 mots) et percutant. Ne renvoie QUE le th
       }
     }
 
+    let songbookCatalog = [];
+    if (type === 'DISCOURS') {
+      try {
+        songbookCatalog = await fetchSongbookCatalog(userLanguage);
+      } catch (songErr) {
+        console.log('Songbook catalog unavailable:', songErr?.message || songErr);
+        songbookCatalog = [];
+      }
+    }
+
     const cleanTitle = (scrapedBundle?.scrapedPages?.[0]?.title || '')
       .replace(/\s*[—–|-]\s*(BIBLIOTHÈQUE EN LIGNE Watchtower|Watchtower ONLINE LIBRARY|BIBLIOTECA EN LÍNEA Watchtower)\s*$/i, '')
       .trim();
@@ -446,6 +456,7 @@ Le thème doit être court (moins de 10 mots) et percutant. Ne renvoie QUE le th
           scrapedBundle: targetBundle,
           contentInclusionBlock: inclusion,
           diagnostic,
+          songbookCatalog,
         });
       }
       return buildUltraStructuredTemplate({

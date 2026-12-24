@@ -7,6 +7,7 @@ import {
 import { getContrastTextColor } from './utils/colorUtils.ts';
 import { AppView, GeneratedStudy, AppSettings } from './types.ts'; 
 import { getSettings, getHistory, saveToHistory } from './utils/storage.ts'; 
+import { extractHashImportPayload, decodeStudyTransfer, importStudyIntoHistory } from './utils/transferUtils.ts';
 
 import StudyTool from './components/StudyTool.tsx'; 
 import History from './components/History.tsx'; 
@@ -146,6 +147,34 @@ const App: React.FC = () => {
     document.documentElement.style.setProperty('--btn-color', btnColor);
     document.documentElement.style.setProperty('--btn-text', getContrastTextColor(btnColor));
   }, [settings]);
+
+  useEffect(() => {
+    let active = true;
+    const checkHashImport = async () => {
+      if (typeof window === 'undefined') return;
+      const hashPayload = extractHashImportPayload(window.location.hash);
+      if (!hashPayload) return;
+
+      try {
+        const decoded = await decodeStudyTransfer(hashPayload);
+        if (!active) return;
+        const saved = importStudyIntoHistory(decoded);
+        setHistory(getHistory());
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        setView(AppView.HISTORY);
+        localStorage.setItem('lastView', AppView.HISTORY);
+        setAlertMessage(`Étude importée avec succès : « ${saved.title} ».`);
+      } catch (err: any) {
+        if (!active) return;
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        setAlertMessage(err?.message || "Impossible d'importer le lien de transfert JW Study.");
+      }
+    };
+    checkHashImport();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleViewChange = (newView: AppView) => {
     console.log('Changing view to:', newView);

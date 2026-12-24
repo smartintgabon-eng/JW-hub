@@ -23,7 +23,7 @@ const PreferenceManager: React.FC<Props> = ({ settings, setSettings, onClose }) 
     const newSettings = { ...settings, answerPreferences: currentPreferences };
     setSettings(newSettings);
     saveSettings(newSettings);
-    alert('Préférences IA mises à jour !');
+    alert('Préférences de réponse mises à jour !');
     onClose();
   };
 
@@ -58,12 +58,12 @@ const PreferenceManager: React.FC<Props> = ({ settings, setSettings, onClose }) 
           <X size={20} /> Fermer
         </button>
         <h2 className="text-2xl font-black uppercase flex items-center gap-3">
-          <ListFilter className="text-[var(--btn-color)]" /> Gérer les Préférences IA
+          <ListFilter className="text-[var(--btn-color)]" /> Gérer les Préférences de réponse
         </h2>
       </div>
 
       <div className="max-w-3xl mx-auto space-y-6">
-        <p className="opacity-70">Modifiez et enregistrez vos préférences pour l&apos;IA. Ces instructions guideront l&apos;IA dans toutes ses réponses.</p>
+        <p className="opacity-70">Modifiez et enregistrez vos préférences. Ces instructions guideront la présentation de toutes vos réponses.</p>
 
         {/* Add New Preference */}
         <div className="flex gap-2">

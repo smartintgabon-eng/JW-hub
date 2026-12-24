@@ -2078,3 +2078,111 @@ export async function searchAndScrapeJW({
 
   return bundle;
 }
+
+const SONGBOOK_HUB_URLS = {
+  fr: 'https://www.jw.org/fr/biblioth%C3%A8que/musique-chansons/chantons-joyeusement/',
+  en: 'https://www.jw.org/en/library/music-songs/sing-out-joyfully/',
+  es: 'https://www.jw.org/es/biblioteca/musica-canciones/cantemos-con-gozo/',
+};
+
+function cleanSongTitle(raw = '', trackNum = 0) {
+  let clean = String(raw || '').replace(/\u200B/g, '').trim();
+  if (trackNum > 0) {
+    clean = clean.replace(new RegExp(`^0*${trackNum}\\s*[.\\-–—:]\\s*`), '').trim();
+  }
+  return clean.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Fetches the official "Chantons joyeusement pour Jéhovah !" (sjjm) catalog
+ * from the b.jw-cdn.org pub-media JSON API (zero WAF, 7-day cached).
+ */
+export async function fetchSongbookCatalog(lang = 'fr') {
+  const cfg = getSiteConfig(lang);
+  const { mediatorLang } = cfg;
+  const cacheKey = `sjjm:catalog:v1:${mediatorLang}`;
+  const cached = await getCachedValue(cacheKey);
+  if (Array.isArray(cached) && cached.length > 0) {
+    return cached;
+  }
+
+  try {
+    const apiUrl = `https://b.jw-cdn.org/apis/pub-media/GETPUBMEDIALINKS?output=json&pub=sjjm&langwritten=${mediatorLang}&alllangs=0`;
+    const res = await scraperAxios.get(apiUrl, { timeout: 10000 });
+    const tracks = Array.isArray(res?.data?.files?.[mediatorLang]?.MP3)
+      ? res.data.files[mediatorLang].MP3
+      : [];
+
+    const seen = new Set();
+    const songs = [];
+    for (const t of tracks) {
+      const trackNum = Number(t?.track || 0);
+      const rawTitle = String(t?.title || '');
+      if (
+        !trackNum ||
+        trackNum < 1 ||
+        trackNum > 200 ||
+        /audiodescription|audio\s*description|descripci[oó]n\s*de\s*audio/i.test(rawTitle) ||
+        seen.has(trackNum)
+      ) {
+        continue;
+      }
+      seen.add(trackNum);
+      const title = cleanSongTitle(rawTitle, trackNum);
+      if (!title) continue;
+
+      const songUrl = `https://www.jw.org/finder?wtlocale=${mediatorLang}&pub=sjjm&track=${trackNum}`;
+      const wolUrl =
+        lang === 'fr'
+          ? `https://wol.jw.org/fr/wol/d/r30/lp-f/${1102016800 + trackNum}`
+          : '';
+
+      songs.push({
+        number: trackNum,
+        title,
+        url: songUrl,
+        ...(wolUrl ? { wolUrl } : {}),
+        audioUrl: t?.file?.url || '',
+        hubUrl: SONGBOOK_HUB_URLS[lang] || SONGBOOK_HUB_URLS.fr,
+      });
+    }
+
+    songs.sort((a, b) => a.number - b.number);
+    if (songs.length > 0) {
+      await setCachedValue(cacheKey, songs, 86400 * 7);
+    }
+    return songs;
+  } catch (e) {
+    console.log('Songbook catalog fetch error:', e?.message || e);
+    return [];
+  }
+}
+
+export function selectCandidateSongsForTheme(theme = '', catalog = [], limit = 24) {
+  if (!Array.isArray(catalog) || catalog.length === 0) return [];
+  const tokens = tokenizeNormalized(String(theme || '')).filter(
+    (t) => t.length >= 3 && !SEARCH_STOP_WORDS.has(t)
+  );
+  if (tokens.length === 0) {
+    return catalog.slice(0, limit);
+  }
+
+  const scored = catalog
+    .map((song) => {
+      const normTitle = normalizeAscii(song.title);
+      let score = 0;
+      for (const tok of tokens) {
+        if (normTitle === tok) score += 6;
+        else if (normTitle.includes(tok)) score += 3;
+        else if (tok.length >= 5 && normTitle.includes(tok.slice(0, 5))) score += 1;
+      }
+      return { song, score };
+    })
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score || a.song.number - b.song.number)
+    .slice(0, limit)
+    .map((item) => item.song);
+
+  return scored.length > 0 ? scored : catalog.slice(0, Math.min(limit, 16));
+}
+

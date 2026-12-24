@@ -50,7 +50,7 @@ const Settings = ({ settings, setSettings, deferredPrompt, handleInstallClick, s
       return;
     }
 
-    // Fallback to AI directly
+    // Fallback to server color lookup
     const hex = await getColorHex(colorInput);
     if (hex) {
       if (type === 'btn') {
@@ -72,7 +72,7 @@ const Settings = ({ settings, setSettings, deferredPrompt, handleInstallClick, s
   const saveAiPrefs = () => {
     setSettings(draft);
     saveSettings(draft);
-    alert("Préférences IA sauvegardées !");
+    alert("Préférences sauvegardées !");
   };
 
   useEffect(() => {
@@ -113,7 +113,7 @@ const Settings = ({ settings, setSettings, deferredPrompt, handleInstallClick, s
         
         {/* Langue (Point 9) */}
         <div className="flex items-center justify-between bg-black/20 p-4 rounded-xl">
-           <div className="flex items-center gap-2"><Globe size={18}/> <span>Langue du site & IA</span></div>
+           <div className="flex items-center gap-2"><Globe size={18}/> <span>Langue de l&apos;application</span></div>
            <select value={draft.language} onChange={(e) => setDraft({...draft, language: e.target.value as any})} className="bg-transparent font-bold outline-none">
               <option value="fr">Français</option>
               <option value="en">English</option>
@@ -167,10 +167,10 @@ const Settings = ({ settings, setSettings, deferredPrompt, handleInstallClick, s
         <button onClick={saveVisuals} className="w-full py-4 bg-white/10 hover:bg-white/20 rounded-xl font-bold uppercase text-xs transition-all">Sauvegarder le style</button>
       </section>
 
-      {/* SECTION PRÉFÉRENCES IA (Point 10) */}
+      {/* SECTION PRÉFÉRENCES DE RÉPONSE */}
       <section className="bg-white/5 p-6 rounded-[2rem] border border-white/10">
         <div className="flex justify-between items-center mb-4">
-          <h3 className="font-black uppercase text-sm">Préférences IA</h3>
+          <h3 className="font-black uppercase text-sm">Préférences de réponse</h3>
           <div className="flex gap-2">
             <button onClick={() => setView(AppView.PREFERENCE_MANAGER)} className="p-2 bg-white/5 rounded-lg hover:bg-white/10 transition-all"><ListFilter size={18}/></button>
             <button onClick={saveAiPrefs} className="p-2 bg-emerald-500/20 text-emerald-400 rounded-lg hover:bg-emerald-500/30 transition-all"><Check size={18}/></button>
