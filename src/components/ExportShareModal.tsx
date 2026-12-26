@@ -27,6 +27,7 @@ import {
   exportStudyPackageFile,
   createStudyTransferLink,
   createStudyTransferCode,
+  copyTextSafely,
 } from '../utils/transferUtils';
 
 interface ExportShareModalProps {
@@ -82,8 +83,11 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
   const [transferWarning, setTransferWarning] = useState<string | null>(null);
   const [transferSuccess, setTransferSuccess] = useState<string | null>(null);
   const [transferError, setTransferError] = useState<string | null>(null);
+  const [generatedLink, setGeneratedLink] = useState<string>('');
+  const [generatedLinkIsLong, setGeneratedLinkIsLong] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  const linkInputRef = useRef<HTMLInputElement | null>(null);
   const accentColor = settings?.btnColor || '#4a70b5';
 
   useEffect(() => {
@@ -95,6 +99,8 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
       setTransferSuccess(null);
       setTransferError(null);
       setCopiedKey(null);
+      setGeneratedLink('');
+      setGeneratedLinkIsLong(false);
     } else {
       abortRef.current?.abort();
       abortRef.current = null;
@@ -103,7 +109,7 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
     return () => {
       abortRef.current?.abort();
     };
-  }, [isOpen, initialTab]);
+  }, [isOpen, initialTab, study?.id]);
 
   useEffect(() => {
     setGeneratedFile(null);
@@ -213,25 +219,65 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
     }
   };
 
-  const handleCopyTransferLink = async () => {
+  const handleGenerateTransferLink = async () => {
     setTransferBusy(true);
     setTransferError(null);
     setTransferSuccess(null);
     setTransferWarning(null);
     try {
       const { url, isLong } = await createStudyTransferLink(studyWithDisplayContent);
-      await navigator.clipboard.writeText(url);
-      setCopiedKey('link');
-      setTransferSuccess('Lien de transfert JW Study copié ! Envoyez-le vers un autre appareil.');
+      setGeneratedLink(url);
+      setGeneratedLinkIsLong(isLong);
       if (isLong) {
         setTransferWarning('Cette étude est longue : si la messagerie tronque le lien, préférez le fichier .jwstudy.');
       }
-      setTimeout(() => setCopiedKey(null), 2500);
+      const copied = await copyTextSafely(url);
+      if (copied) {
+        setCopiedKey('link');
+        setTransferSuccess('Lien généré et copié ! Vous pouvez aussi le copier ou le partager ci-dessous.');
+        setTimeout(() => setCopiedKey(null), 2500);
+      } else {
+        setTransferSuccess('Lien généré ci-dessous. Utilisez « Copier » ou « Partager ».');
+      }
     } catch (err: any) {
-      setTransferError(err?.message || 'Impossible de copier le lien de transfert.');
+      setTransferError(err?.message || 'Impossible de générer le lien de transfert.');
     } finally {
       setTransferBusy(false);
     }
+  };
+
+  const handleCopyGeneratedLink = async () => {
+    if (!generatedLink) return;
+    setTransferError(null);
+    const copied = await copyTextSafely(generatedLink);
+    if (copied) {
+      setCopiedKey('link');
+      setTransferSuccess('Lien de transfert JW Study copié !');
+      setTimeout(() => setCopiedKey(null), 2500);
+    } else {
+      linkInputRef.current?.focus();
+      linkInputRef.current?.select();
+      setTransferWarning('Sélectionnez le lien ci-dessus pour le copier manuellement.');
+    }
+  };
+
+  const handleShareGeneratedLink = async () => {
+    if (!generatedLink) return;
+    setTransferError(null);
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        await navigator.share({
+          title: `JW Study — ${studyTitle}`,
+          text: `Ouvrez ce lien sur un autre appareil JW Study pour importer : ${studyTitle}`,
+          url: generatedLink,
+        });
+        setTransferSuccess('Lien partagé avec succès.');
+        return;
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
+    }
+    await handleCopyGeneratedLink();
   };
 
   const handleCopyTransferCode = async () => {
@@ -241,13 +287,17 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
     setTransferWarning(null);
     try {
       const { code, isLong } = await createStudyTransferCode(studyWithDisplayContent);
-      await navigator.clipboard.writeText(code);
-      setCopiedKey('code');
-      setTransferSuccess('Code JWSTUDY1 copié ! Collez-le dans « Importer » sur un autre appareil.');
+      const copied = await copyTextSafely(code);
+      if (copied) {
+        setCopiedKey('code');
+        setTransferSuccess('Code JWSTUDY1 copié ! Collez-le dans « Importer » sur un autre appareil.');
+        setTimeout(() => setCopiedKey(null), 2500);
+      } else {
+        setTransferError('Copie automatique bloquée par le navigateur. Préférez le fichier .jwstudy.');
+      }
       if (isLong) {
         setTransferWarning('Code volumineux : le fichier .jwstudy reste recommandé pour un transfert fiable.');
       }
-      setTimeout(() => setCopiedKey(null), 2500);
     } catch (err: any) {
       setTransferError(err?.message || 'Impossible de copier le code de transfert.');
     } finally {
@@ -430,21 +480,73 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
                 </div>
               </button>
 
-              <button
-                onClick={handleCopyTransferLink}
-                disabled={transferBusy}
-                className="w-full p-4 rounded-2xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.08] transition-all flex items-center gap-3 text-left"
-              >
-                <div className="p-2.5 rounded-xl bg-white/10">
-                  {copiedKey === 'link' ? <Check size={18} className="text-emerald-400" /> : <Link2 size={18} />}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="text-xs font-black uppercase">Copier le lien d’import direct</div>
-                  <div className="text-[11px] opacity-70">
-                    Ouvrir le lien sur l’autre appareil ajoute l’étude automatiquement
+              <div className="p-4 rounded-2xl border border-white/10 bg-white/[0.04] space-y-3">
+                <button
+                  onClick={handleGenerateTransferLink}
+                  disabled={transferBusy}
+                  className="w-full flex items-center gap-3 text-left"
+                >
+                  <div className="p-2.5 rounded-xl bg-white/10 shrink-0">
+                    {transferBusy && !generatedLink ? (
+                      <Loader2 size={18} className="animate-spin" />
+                    ) : (
+                      <Link2 size={18} />
+                    )}
                   </div>
-                </div>
-              </button>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs font-black uppercase">
+                      {generatedLink ? 'Lien d’import direct prêt' : 'Générer le lien d’import direct'}
+                    </div>
+                    <div className="text-[11px] opacity-70">
+                      Ouvrir le lien sur l’autre appareil ajoute l’étude automatiquement
+                    </div>
+                  </div>
+                </button>
+
+                {generatedLink && (
+                  <div className="space-y-2.5 pt-2 border-t border-white/10">
+                    <input
+                      ref={linkInputRef}
+                      type="text"
+                      readOnly
+                      value={generatedLink}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onClick={(e) => e.currentTarget.select()}
+                      aria-label="Lien de transfert JW Study"
+                      className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-[11px] text-white/90 font-mono focus:outline-none focus:border-[var(--btn-color)]"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={handleCopyGeneratedLink}
+                        className="py-2.5 px-3 rounded-xl bg-white text-zinc-900 font-black text-xs uppercase flex items-center justify-center gap-1.5 hover:bg-zinc-200 transition-colors"
+                      >
+                        {copiedKey === 'link' ? (
+                          <>
+                            <Check size={14} className="text-emerald-600" /> Copié
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={14} /> Copier
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleShareGeneratedLink}
+                        className="py-2.5 px-3 rounded-xl bg-[var(--btn-color)] text-[var(--btn-text)] font-black text-xs uppercase flex items-center justify-center gap-1.5 hover:opacity-90 transition-opacity"
+                      >
+                        <Share2 size={14} /> Partager
+                      </button>
+                    </div>
+                    {generatedLinkIsLong && (
+                      <div className="text-[10px] text-amber-200/90">
+                        Longueur : {generatedLink.length.toLocaleString('fr-FR')} caractères — privilégiez .jwstudy si tronqué.
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
 
               <button
                 onClick={handleCopyTransferCode}

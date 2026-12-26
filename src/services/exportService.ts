@@ -65,6 +65,236 @@ const isHtmlResponse = (text: string, contentType?: string | null): boolean => {
   );
 };
 
+function escapeHtmlTextLocal(text = ''): string {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function normalizeHexColorLocal(input: string, fallback = '#4a70b5'): string {
+  const val = String(input || '').trim();
+  if (!/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(val)) return fallback;
+  if (val.length === 4) {
+    return `#${val[1]}${val[1]}${val[2]}${val[2]}${val[3]}${val[3]}`.toLowerCase();
+  }
+  return val.toLowerCase();
+}
+
+function renderInlineMarkdownLocal(text = '', btnColor = '#4a70b5'): string {
+  let s = escapeHtmlTextLocal(text);
+  s = s.replace(
+    /!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/gi,
+    (_, alt, url) =>
+      `<figure style="margin:16px 0;text-align:center;"><img src="${url}" alt="${alt}" style="max-width:100%;max-height:380px;border-radius:10px;border:1px solid #e4e4e7;display:block;margin:0 auto;" />${
+        alt
+          ? `<figcaption style="font-size:12px;color:#52525b;font-style:italic;margin-top:6px;">${alt}</figcaption>`
+          : ''
+      }</figure>`
+  );
+  s = s.replace(
+    /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gi,
+    (_, label, url) =>
+      `<a href="${url}" target="_blank" rel="noopener noreferrer" style="color:${btnColor};text-decoration:underline;">${label}</a>`
+  );
+  s = s.replace(/\*\*\*([^*]+)\*\*\*/g, `<strong style="color:${btnColor};"><em>$1</em></strong>`);
+  s = s.replace(/\*\*([^*]+)\*\*/g, `<strong style="color:${btnColor};">$1</strong>`);
+  s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  s = s.replace(/`([^`]+)`/g, '<code style="background:#f4f4f5;padding:1px 5px;border-radius:4px;font-size:0.9em;">$1</code>');
+  return s;
+}
+
+export function buildLocalFormattedExport(params: {
+  title: string;
+  typeLabel: string;
+  date: string;
+  content: string;
+  format: ExportFormat;
+  btnColor: string;
+}): FormattedExportResult {
+  const btnColor = normalizeHexColorLocal(params.btnColor, '#4a70b5');
+  const title = String(params.title || 'Étude JW Study').trim();
+  const typeLabel = String(params.typeLabel || 'Étude Biblique').trim();
+  const date = String(params.date || '').trim();
+  const content = String(params.content || '').trim();
+
+  if (params.format === 'md') {
+    return {
+      ok: true,
+      format: 'md',
+      formattedMarkdown: `# ${title}\n*${typeLabel}${date ? ` — ${date}` : ''}*\n\n${content}`,
+      btnColor,
+      usedFallback: true,
+    };
+  }
+
+  const lines = content.split('\n');
+  const htmlParts: string[] = [
+    `<div style="background:#ffffff;color:#18181b;font-family:Inter,Arial,Helvetica,sans-serif;line-height:1.65;">`,
+    `<header style="border-bottom:3px solid ${btnColor};padding-bottom:14px;margin-bottom:22px;">`,
+    typeLabel
+      ? `<div style="display:inline-block;background:${btnColor};color:#ffffff;font-size:10px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;padding:4px 10px;border-radius:6px;margin-bottom:10px;">${escapeHtmlTextLocal(typeLabel)}</div>`
+      : '',
+    `<h1 style="margin:0 0 6px 0;font-size:26px;font-weight:800;color:${btnColor};line-height:1.2;">${escapeHtmlTextLocal(title)}</h1>`,
+    date ? `<p style="margin:0;font-size:12px;color:#71717a;">${escapeHtmlTextLocal(date)}</p>` : '',
+    `</header>`,
+  ];
+
+  let inUl = false;
+  let inOl = false;
+  let inTable = false;
+  let tableHeaderDone = false;
+  let blockquoteLines: string[] = [];
+
+  const flushLists = () => {
+    if (inUl) {
+      htmlParts.push('</ul>');
+      inUl = false;
+    }
+    if (inOl) {
+      htmlParts.push('</ol>');
+      inOl = false;
+    }
+  };
+
+  const flushBlockquote = () => {
+    if (blockquoteLines.length === 0) return;
+    htmlParts.push(
+      `<blockquote style="margin:14px 0;padding:12px 16px;background:#f8fafc;border-left:4px solid ${btnColor};border-radius:6px;color:#18181b;">${blockquoteLines
+        .map((l) => `<p style="margin:4px 0;">${renderInlineMarkdownLocal(l, btnColor)}</p>`)
+        .join('')}</blockquote>`
+    );
+    blockquoteLines = [];
+  };
+
+  const flushTable = () => {
+    if (!inTable) return;
+    htmlParts.push('</tbody></table>');
+    inTable = false;
+    tableHeaderDone = false;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flushLists();
+      flushBlockquote();
+      flushTable();
+      continue;
+    }
+
+    if (line.startsWith('> ')) {
+      flushLists();
+      flushTable();
+      blockquoteLines.push(line.replace(/^>\s*/, ''));
+      continue;
+    } else {
+      flushBlockquote();
+    }
+
+    if (line.startsWith('|') && line.endsWith('|')) {
+      flushLists();
+      if (/^\|[\s:|-]+\|$/.test(line)) continue;
+      const cells = line.slice(1, -1).split('|').map((c) => c.trim());
+      if (!inTable) {
+        htmlParts.push('<table style="width:100%;border-collapse:collapse;margin:14px 0;font-size:13px;">');
+        inTable = true;
+        tableHeaderDone = false;
+      }
+      if (!tableHeaderDone) {
+        htmlParts.push(
+          `<thead><tr>${cells
+            .map(
+              (c) =>
+                `<th style="background:${btnColor};color:#ffffff;text-align:left;padding:8px 10px;border:1px solid ${btnColor};font-weight:700;">${renderInlineMarkdownLocal(c, '#ffffff')}</th>`
+            )
+            .join('')}</tr></thead><tbody>`
+        );
+        tableHeaderDone = true;
+      } else {
+        htmlParts.push(
+          `<tr>${cells
+            .map(
+              (c) =>
+                `<td style="padding:8px 10px;border:1px solid #e4e4e7;vertical-align:top;color:#18181b;">${renderInlineMarkdownLocal(c, btnColor)}</td>`
+            )
+            .join('')}</tr>`
+        );
+      }
+      continue;
+    } else {
+      flushTable();
+    }
+
+    if (line.startsWith('### ')) {
+      flushLists();
+      htmlParts.push(
+        `<h3 style="margin:18px 0 8px 0;font-size:16px;font-weight:700;color:${btnColor};">${renderInlineMarkdownLocal(line.replace(/^###\s+/, ''), btnColor)}</h3>`
+      );
+    } else if (line.startsWith('## ')) {
+      flushLists();
+      htmlParts.push(
+        `<h2 style="margin:22px 0 10px 0;font-size:19px;font-weight:800;color:${btnColor};border-bottom:1px solid ${btnColor};padding-bottom:4px;">${renderInlineMarkdownLocal(line.replace(/^##\s+/, ''), btnColor)}</h2>`
+      );
+    } else if (line.startsWith('# ')) {
+      flushLists();
+      htmlParts.push(
+        `<h1 style="margin:20px 0 10px 0;font-size:22px;font-weight:800;color:${btnColor};">${renderInlineMarkdownLocal(line.replace(/^#\s+/, ''), btnColor)}</h1>`
+      );
+    } else if (/^[-*o]\s+/.test(line)) {
+      if (inOl) {
+        htmlParts.push('</ol>');
+        inOl = false;
+      }
+      if (!inUl) {
+        htmlParts.push('<ul style="margin:6px 0 12px 20px;padding:0;">');
+        inUl = true;
+      }
+      htmlParts.push(
+        `<li style="margin:4px 0;color:#18181b;">${renderInlineMarkdownLocal(line.replace(/^[-*o]\s+/, ''), btnColor)}</li>`
+      );
+    } else if (/^\d+\.\s+/.test(line)) {
+      if (inUl) {
+        htmlParts.push('</ul>');
+        inUl = false;
+      }
+      if (!inOl) {
+        htmlParts.push('<ol style="margin:6px 0 12px 20px;padding:0;">');
+        inOl = true;
+      }
+      htmlParts.push(
+        `<li style="margin:4px 0;color:#18181b;">${renderInlineMarkdownLocal(line.replace(/^\d+\.\s+/, ''), btnColor)}</li>`
+      );
+    } else if (/^---+$/.test(line)) {
+      flushLists();
+      htmlParts.push(`<hr style="border:none;border-top:1px solid #e4e4e7;margin:18px 0;" />`);
+    } else {
+      flushLists();
+      const rendered = renderInlineMarkdownLocal(line, btnColor);
+      if (rendered.startsWith('<figure')) {
+        htmlParts.push(rendered);
+      } else {
+        htmlParts.push(`<p style="margin:0 0 10px 0;color:#18181b;">${rendered}</p>`);
+      }
+    }
+  }
+
+  flushLists();
+  flushBlockquote();
+  flushTable();
+  htmlParts.push('</div>');
+
+  return {
+    ok: true,
+    format: params.format,
+    formattedHtml: htmlParts.join('\n'),
+    btnColor,
+    usedFallback: true,
+  };
+}
+
 export async function requestGeminiFormattedExport(params: {
   title: string;
   type: string;
@@ -76,53 +306,86 @@ export async function requestGeminiFormattedExport(params: {
   language: string;
   signal?: AbortSignal;
 }): Promise<FormattedExportResult> {
-  const response = await fetch('/api/format-export', {
-    method: 'POST',
-    cache: 'no-store',
-    credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    signal: params.signal,
-    body: JSON.stringify({
-      title: params.title,
-      type: params.type,
-      typeLabel: params.typeLabel,
-      date: params.date,
-      content: params.content,
-      format: params.format,
-      btnColor: params.btnColor || '#4a70b5',
-      language: params.language || 'fr',
-    }),
-  });
+  const timeoutController = new AbortController();
+  const timeoutId = setTimeout(() => timeoutController.abort(), 25000);
+  const onParentAbort = () => timeoutController.abort();
 
-  const rawText = await response.text();
-  if (isHtmlResponse(rawText, response.headers.get('content-type'))) {
-    throw new Error(
-      `Réponse HTML inattendue du serveur (${response.status}). Veuillez réessayer.`
-    );
+  if (params.signal) {
+    if (params.signal.aborted) {
+      clearTimeout(timeoutId);
+      const abortErr = new Error('Annulé');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    params.signal.addEventListener('abort', onParentAbort, { once: true });
   }
 
-  let parsed: any = null;
   try {
-    parsed = JSON.parse(rawText);
-  } catch {
-    throw new Error(`Réponse JSON invalide du serveur (${response.status}).`);
-  }
+    const response = await fetch('/api/format-export', {
+      method: 'POST',
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      signal: timeoutController.signal,
+      body: JSON.stringify({
+        title: params.title,
+        type: params.type,
+        typeLabel: params.typeLabel,
+        date: params.date,
+        content: params.content,
+        format: params.format,
+        btnColor: params.btnColor || '#4a70b5',
+        language: params.language || 'fr',
+      }),
+    });
 
-  if (!response.ok || parsed?.error) {
-    throw new Error(String(parsed?.message || `Erreur serveur (${response.status}).`));
-  }
+    const rawText = await response.text();
+    if (isHtmlResponse(rawText, response.headers.get('content-type'))) {
+      return buildLocalFormattedExport(params);
+    }
 
-  return {
-    ok: true,
-    format: params.format,
-    formattedHtml: parsed?.formattedHtml || '',
-    formattedMarkdown: parsed?.formattedMarkdown || '',
-    btnColor: parsed?.btnColor || params.btnColor || '#4a70b5',
-    usedFallback: Boolean(parsed?.usedFallback),
-  };
+    let parsed: any = null;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      return buildLocalFormattedExport(params);
+    }
+
+    if (!response.ok || parsed?.error) {
+      return buildLocalFormattedExport(params);
+    }
+
+    const hasExpectedPayload =
+      params.format === 'md'
+        ? Boolean(parsed?.formattedMarkdown)
+        : Boolean(parsed?.formattedHtml);
+
+    if (!hasExpectedPayload) {
+      return buildLocalFormattedExport(params);
+    }
+
+    return {
+      ok: true,
+      format: params.format,
+      formattedHtml: parsed?.formattedHtml || '',
+      formattedMarkdown: parsed?.formattedMarkdown || '',
+      btnColor: normalizeHexColorLocal(parsed?.btnColor || params.btnColor, '#4a70b5'),
+      usedFallback: Boolean(parsed?.usedFallback),
+    };
+  } catch (err: any) {
+    if (params.signal?.aborted) {
+      throw err;
+    }
+    return buildLocalFormattedExport(params);
+  } finally {
+    clearTimeout(timeoutId);
+    if (params.signal) {
+      params.signal.removeEventListener('abort', onParentAbort);
+    }
+  }
 }
 
 function buildStandaloneWhiteHtmlDocument(innerHtml: string, title: string, btnColor: string): string {

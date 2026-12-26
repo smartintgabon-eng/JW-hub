@@ -44,11 +44,14 @@ async function compressUtf8(jsonText: string): Promise<string> {
     try {
       const cs = new CompressionStream('deflate-raw');
       const writer = cs.writable.getWriter();
-      await writer.write(rawBytes);
-      await writer.close();
-      const compressedBuf = await new Response(cs.readable).arrayBuffer();
+      const readablePromise = new Response(cs.readable).arrayBuffer();
+      const writePromise = (async () => {
+        await writer.write(rawBytes);
+        await writer.close();
+      })();
+      const [compressedBuf] = await Promise.all([readablePromise, writePromise]);
       const compressedBytes = new Uint8Array(compressedBuf);
-      if (compressedBytes.length < rawBytes.length) {
+      if (compressedBytes.length > 0 && compressedBytes.length < rawBytes.length) {
         return `z.${bytesToBase64Url(compressedBytes)}`;
       }
     } catch {
@@ -67,15 +70,57 @@ async function decompressUtf8(encoded: string): Promise<string> {
     const bytes = base64UrlToBytes(encoded.slice(2));
     const ds = new DecompressionStream('deflate-raw');
     const writer = ds.writable.getWriter();
-    await writer.write(bytes);
-    await writer.close();
-    const buf = await new Response(ds.readable).arrayBuffer();
+    const readablePromise = new Response(ds.readable).arrayBuffer();
+    const writePromise = (async () => {
+      await writer.write(bytes);
+      await writer.close();
+    })();
+    const [buf] = await Promise.all([readablePromise, writePromise]);
     return decoder.decode(buf);
   }
   if (encoded.startsWith('p.')) {
     return decoder.decode(base64UrlToBytes(encoded.slice(2)));
   }
   return decoder.decode(base64UrlToBytes(encoded));
+}
+
+export async function copyTextSafely(text: string): Promise<boolean> {
+  const value = String(text || '');
+  if (!value) return false;
+
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      // Fall through to execCommand fallback (e.g. mobile/Safari async gesture loss)
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    const textarea = document.createElement('textarea');
+    textarea.value = value;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '-9999px';
+    textarea.style.left = '-9999px';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    try {
+      textarea.focus();
+      textarea.select();
+      textarea.setSelectionRange(0, value.length);
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    } finally {
+      if (textarea.parentNode) {
+        textarea.parentNode.removeChild(textarea);
+      }
+    }
+  }
+
+  return false;
 }
 
 export function buildTransferPackage(study: GeneratedStudy): JWStudyTransferPackage {

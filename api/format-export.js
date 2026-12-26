@@ -1,5 +1,4 @@
 export const maxDuration = 60;
-import sanitizeHtml from 'sanitize-html';
 import {
   getAiClient,
   PRIMARY_FLASH_MODEL,
@@ -7,11 +6,33 @@ import {
   SECONDARY_FALLBACK_FLASH_MODEL,
   buildModelConfig,
   withRetryAndFallback,
-  getSafeProxyHttpStatus,
-  formatGeminiUserError,
 } from './_lib/geminiClient.js';
 
 const HEX_COLOR_RE = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+const ALLOWED_TAGS = new Set([
+  'div', 'section', 'article', 'header', 'footer', 'main',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'p', 'br', 'hr', 'span', 'strong', 'b', 'em', 'i', 'u', 'code', 'pre',
+  'ul', 'ol', 'li', 'blockquote',
+  'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
+  'figure', 'figcaption', 'img', 'a',
+]);
+
+const VOID_TAGS = new Set(['br', 'hr', 'img']);
+
+const ALLOWED_STYLE_PROPS = new Set([
+  'color', 'background', 'background-color',
+  'font-size', 'font-weight', 'font-style', 'font-family',
+  'line-height', 'letter-spacing', 'text-align', 'text-transform', 'text-decoration',
+  'margin', 'margin-top', 'margin-bottom', 'margin-left', 'margin-right',
+  'padding', 'padding-top', 'padding-bottom', 'padding-left', 'padding-right',
+  'border', 'border-top', 'border-bottom', 'border-left', 'border-right',
+  'border-radius', 'border-collapse',
+  'display', 'width', 'max-width', 'max-height', 'height',
+  'vertical-align', 'page-break-inside', 'break-inside', 'page-break-after', 'break-after',
+  'word-break', 'overflow-wrap', 'white-space',
+]);
 
 function normalizeHexColor(input, fallback = '#4a70b5') {
   const val = String(input || '').trim();
@@ -31,9 +52,149 @@ function escapeHtmlText(text = '') {
     .replace(/'/g, '&#39;');
 }
 
+function escapeAttrValue(text = '') {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 function safeHref(rawUrl = '') {
-  const trimmed = String(rawUrl || '').trim();
+  const trimmed = String(rawUrl || '')
+    .replace(/&amp;/gi, '&')
+    .trim();
   return /^https?:\/\//i.test(trimmed) ? trimmed : '';
+}
+
+function sanitizeInlineStyle(rawStyle = '') {
+  const cleanedParts = [];
+  const declarations = String(rawStyle || '').split(';');
+  for (const decl of declarations) {
+    const colonIdx = decl.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const prop = decl.slice(0, colonIdx).trim().toLowerCase();
+    const val = decl.slice(colonIdx + 1).trim();
+    if (!prop || !val || !ALLOWED_STYLE_PROPS.has(prop)) continue;
+    const lowerVal = val.toLowerCase();
+    if (
+      lowerVal.includes('expression(') ||
+      lowerVal.includes('javascript:') ||
+      lowerVal.includes('vbscript:') ||
+      lowerVal.includes('behavior:') ||
+      lowerVal.includes('-moz-binding') ||
+      lowerVal.includes('url(') ||
+      lowerVal.includes('@import') ||
+      val.includes('<') ||
+      val.includes('>')
+    ) {
+      continue;
+    }
+    cleanedParts.push(`${prop}:${val}`);
+  }
+  return cleanedParts.join(';');
+}
+
+function sanitizeAttributes(tagName, rawAttrs = '') {
+  const attrMap = new Map();
+  const attrRegex = /([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let match;
+  while ((match = attrRegex.exec(rawAttrs)) !== null) {
+    const name = match[1].toLowerCase();
+    const value = match[2] ?? match[3] ?? match[4] ?? '';
+
+    if (name.startsWith('on')) continue;
+
+    if (name === 'style') {
+      const safeStyle = sanitizeInlineStyle(value);
+      if (safeStyle) attrMap.set('style', safeStyle);
+    } else if (name === 'class') {
+      const safeClass = value.replace(/[^a-zA-Z0-9_\-\s]/g, '').trim();
+      if (safeClass) attrMap.set('class', safeClass);
+    } else if (tagName === 'a' && name === 'href') {
+      const href = safeHref(value);
+      if (href) attrMap.set('href', href);
+    } else if (tagName === 'img' && name === 'src') {
+      const src = safeHref(value);
+      if (src) attrMap.set('src', src);
+    } else if (tagName === 'img' && name === 'alt') {
+      attrMap.set('alt', value);
+    } else if (tagName === 'img' && (name === 'width' || name === 'height')) {
+      const safeDim = value.replace(/[^0-9.%pxauto]/gi, '').slice(0, 16);
+      if (safeDim) attrMap.set(name, safeDim);
+    } else if ((tagName === 'th' || tagName === 'td') && (name === 'colspan' || name === 'rowspan')) {
+      const num = Number.parseInt(value, 10);
+      if (Number.isFinite(num) && num > 0 && num <= 50) {
+        attrMap.set(name, String(num));
+      }
+    } else if ((tagName === 'th' || tagName === 'td') && name === 'align') {
+      const align = value.toLowerCase();
+      if (['left', 'center', 'right', 'justify'].includes(align)) {
+        attrMap.set('align', align);
+      }
+    }
+  }
+
+  if (tagName === 'a') {
+    attrMap.set('target', '_blank');
+    attrMap.set('rel', 'noopener noreferrer');
+  }
+
+  const serialized = [];
+  for (const [k, v] of attrMap.entries()) {
+    serialized.push(`${k}="${escapeAttrValue(v)}"`);
+  }
+  return serialized.length > 0 ? ` ${serialized.join(' ')}` : '';
+}
+
+/**
+ * Zero-dependency allowlist HTML sanitizer tailored for Vercel serverless ESM.
+ * Avoids heavy transitive CJS/ESM packages (e.g. sanitize-html/postcss) that can crash on cold start.
+ */
+function sanitizeExportHtml(rawHtml = '') {
+  let cleaned = String(rawHtml || '')
+    .replace(/^```(?:html)?\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+
+  // Remove HTML comments
+  cleaned = cleaned.replace(/<!--[\s\S]*?-->/g, '');
+
+  // Completely remove dangerous elements and their contents
+  const dropWithContentTags = [
+    'script', 'style', 'iframe', 'object', 'embed', 'svg', 'math',
+    'noscript', 'template', 'head', 'title', 'form', 'textarea', 'select', 'button',
+  ];
+  for (const tag of dropWithContentTags) {
+    const pairRe = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, 'gi');
+    cleaned = cleaned.replace(pairRe, '');
+    const selfRe = new RegExp(`<${tag}\\b[^>]*\\/?>`, 'gi');
+    cleaned = cleaned.replace(selfRe, '');
+  }
+
+  // Filter remaining tags through strict allowlist
+  return cleaned.replace(/<\/?([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>/g, (fullMatch, rawTag, rawAttrs) => {
+    const isClosing = fullMatch.startsWith('</');
+    const tag = rawTag.toLowerCase();
+
+    if (!ALLOWED_TAGS.has(tag)) {
+      return '';
+    }
+
+    if (isClosing) {
+      return VOID_TAGS.has(tag) ? '' : `</${tag}>`;
+    }
+
+    const attrs = sanitizeAttributes(tag, rawAttrs || '');
+    if (VOID_TAGS.has(tag)) {
+      if (tag === 'img' && !attrs.includes('src=')) {
+        return '';
+      }
+      return `<${tag}${attrs} />`;
+    }
+
+    return `<${tag}${attrs}>`;
+  });
 }
 
 function renderInlineMarkdown(text = '', btnColor = '#4a70b5') {
@@ -231,95 +392,52 @@ function buildFallbackFormattedHtml({ title, typeLabel, date, content, btnColor 
   return htmlParts.join('\n');
 }
 
-function sanitizeExportHtml(rawHtml = '') {
-  const cleaned = String(rawHtml || '')
-    .replace(/^```(?:html)?\s*/i, '')
-    .replace(/```\s*$/i, '')
-    .trim();
-
-  return sanitizeHtml(cleaned, {
-    allowedTags: [
-      'div', 'section', 'article', 'header', 'footer', 'main',
-      'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
-      'p', 'br', 'hr', 'span', 'strong', 'b', 'em', 'i', 'u', 'code', 'pre',
-      'ul', 'ol', 'li', 'blockquote',
-      'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
-      'figure', 'figcaption', 'img', 'a',
-    ],
-    allowedAttributes: {
-      '*': ['style', 'class'],
-      a: ['href', 'target', 'rel'],
-      img: ['src', 'alt', 'width', 'height'],
-      th: ['colspan', 'rowspan', 'align'],
-      td: ['colspan', 'rowspan', 'align'],
-    },
-    allowedSchemes: ['http', 'https'],
-    allowedSchemesByTag: {
-      img: ['http', 'https'],
-      a: ['http', 'https'],
-    },
-    transformTags: {
-      a: (tagName, attribs) => {
-        const href = safeHref(attribs.href);
-        return {
-          tagName,
-          attribs: {
-            ...attribs,
-            ...(href ? { href } : {}),
-            target: '_blank',
-            rel: 'noopener noreferrer',
-          },
-        };
-      },
-    },
-    allowedStyles: {
-      '*': {
-        color: [/.*/],
-        background: [/.*/],
-        'background-color': [/.*/],
-        'font-size': [/.*/],
-        'font-weight': [/.*/],
-        'font-style': [/.*/],
-        'font-family': [/.*/],
-        'line-height': [/.*/],
-        'letter-spacing': [/.*/],
-        'text-align': [/.*/],
-        'text-transform': [/.*/],
-        'text-decoration': [/.*/],
-        margin: [/.*/],
-        'margin-top': [/.*/],
-        'margin-bottom': [/.*/],
-        'margin-left': [/.*/],
-        'margin-right': [/.*/],
-        padding: [/.*/],
-        'padding-top': [/.*/],
-        'padding-bottom': [/.*/],
-        'padding-left': [/.*/],
-        'padding-right': [/.*/],
-        border: [/.*/],
-        'border-top': [/.*/],
-        'border-bottom': [/.*/],
-        'border-left': [/.*/],
-        'border-right': [/.*/],
-        'border-radius': [/.*/],
-        'border-collapse': [/.*/],
-        display: [/.*/],
-        width: [/.*/],
-        'max-width': [/.*/],
-        'max-height': [/.*/],
-        'vertical-align': [/.*/],
-        'page-break-inside': [/.*/],
-        'break-inside': [/.*/],
-      },
-    },
-  });
-}
-
 function stripMarkdownFences(text = '') {
   return String(text || '')
     .replace(/^```(?:markdown|md)?\s*/i, '')
     .replace(/```\s*$/i, '')
     .trim();
+}
+
+async function parseRequestBody(req) {
+  const raw = req?.body;
+  if (raw && typeof raw === 'object' && !Buffer.isBuffer(raw)) {
+    return raw;
+  }
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return {};
+    }
+  }
+  if (Buffer.isBuffer(raw)) {
+    try {
+      return JSON.parse(raw.toString('utf8'));
+    } catch {
+      return {};
+    }
+  }
+
+  // Fallback for runtimes that do not pre-parse JSON bodies
+  if (typeof req?.on === 'function') {
+    return await new Promise((resolve) => {
+      let data = '';
+      req.on('data', (chunk) => {
+        data += chunk;
+      });
+      req.on('end', () => {
+        try {
+          resolve(data ? JSON.parse(data) : {});
+        } catch {
+          resolve({});
+        }
+      });
+      req.on('error', () => resolve({}));
+    });
+  }
+
+  return {};
 }
 
 export default async function handler(req, res) {
@@ -330,26 +448,34 @@ export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
 
+  let title = 'Étude JW Study';
+  let typeLabel = 'Étude Biblique';
+  let date = '';
+  let content = '';
+  let format = 'pdf';
+  let btnColor = '#4a70b5';
+
   try {
-    const body = req.body || {};
-    const title = String(body.title || 'Étude JW Study').trim().slice(0, 240);
+    const body = await parseRequestBody(req);
+    title = String(body.title || 'Étude JW Study').trim().slice(0, 240);
     const type = String(body.type || '').trim();
-    const typeLabel = String(body.typeLabel || type || 'Étude Biblique').trim().slice(0, 80);
-    const date = String(body.date || '').trim().slice(0, 80);
-    const content = String(body.content || '').trim();
-    const format = String(body.format || 'pdf').trim().toLowerCase();
-    const btnColor = normalizeHexColor(body.btnColor, '#4a70b5');
+    typeLabel = String(body.typeLabel || type || 'Étude Biblique').trim().slice(0, 80);
+    date = String(body.date || '').trim().slice(0, 80);
+    content = String(body.content || '').trim();
+    format = String(body.format || 'pdf').trim().toLowerCase();
+    btnColor = normalizeHexColor(body.btnColor, '#4a70b5');
     const language = ['fr', 'en', 'es'].includes(body.language) ? body.language : 'fr';
 
     if (!content) {
       return res.status(400).json({ error: true, message: 'Contenu vide à exporter.' });
     }
 
-    const ai = getAiClient();
     const contentSlice = content.slice(0, 45000);
 
     if (format === 'md') {
-      const mdPrompt = `Tu es un expert en mise en page éditoriale Markdown (GFM).
+      try {
+        const ai = getAiClient();
+        const mdPrompt = `Tu es un expert en mise en page éditoriale Markdown (GFM).
 Reformate proprement le document ci-dessous pour l'export en fichier Markdown prêt à lire et partager.
 
 CONSIGNES STRICTES :
@@ -366,7 +492,6 @@ Date : ${date}
 
 ${contentSlice}`;
 
-      try {
         const mdRes = await withRetryAndFallback(
           () =>
             ai.models.generateContent({
@@ -392,15 +517,16 @@ ${contentSlice}`;
         );
 
         const formattedMarkdown = stripMarkdownFences(mdRes?.text || '') || content;
-        return res.json({
+        return res.status(200).json({
           ok: true,
           format: 'md',
           formattedMarkdown,
           btnColor,
           usedFallback: false,
         });
-      } catch {
-        return res.json({
+      } catch (mdErr) {
+        console.log('format-export md fallback used:', mdErr?.message || mdErr);
+        return res.status(200).json({
           ok: true,
           format: 'md',
           formattedMarkdown: `# ${title}\n*${typeLabel}${date ? ` — ${date}` : ''}*\n\n${content}`,
@@ -410,7 +536,9 @@ ${contentSlice}`;
       }
     }
 
-    const htmlPrompt = `Tu es un designer éditorial expert. Transforme le contenu Markdown ci-dessous en un **fragment HTML sémantique élégant** prêt à être exporté en **${format.toUpperCase()}**.
+    try {
+      const ai = getAiClient();
+      const htmlPrompt = `Tu es un designer éditorial expert. Transforme le contenu Markdown ci-dessous en un **fragment HTML sémantique élégant** prêt à être exporté en **${format.toUpperCase()}**.
 
 PALETTE & DESIGN OBLIGATOIRES :
 - **Fond STRICTEMENT BLANC (#ffffff)** et texte principal sombre très lisible (#18181b).
@@ -438,7 +566,6 @@ MÉTADONNÉES :
 CONTENU SOURCE :
 ${contentSlice}`;
 
-    try {
       const htmlRes = await withRetryAndFallback(
         () =>
           ai.models.generateContent({
@@ -465,10 +592,10 @@ ${contentSlice}`;
 
       const sanitized = sanitizeExportHtml(htmlRes?.text || '');
       if (!sanitized || sanitized.length < 40) {
-        throw new Error('Empty HTML from Gemini');
+        throw new Error('Empty HTML from formatter');
       }
 
-      return res.json({
+      return res.status(200).json({
         ok: true,
         format,
         formattedHtml: sanitized,
@@ -476,11 +603,11 @@ ${contentSlice}`;
         usedFallback: false,
       });
     } catch (genErr) {
-      console.log('format-export Gemini fallback used:', genErr?.message || genErr);
+      console.log('format-export html fallback used:', genErr?.message || genErr);
       const fallbackHtml = sanitizeExportHtml(
         buildFallbackFormattedHtml({ title, typeLabel, date, content, btnColor })
       );
-      return res.json({
+      return res.status(200).json({
         ok: true,
         format,
         formattedHtml: fallbackHtml,
@@ -489,10 +616,28 @@ ${contentSlice}`;
       });
     }
   } catch (error) {
-    const status = getSafeProxyHttpStatus(error);
-    return res.status(status).json({
-      error: true,
-      message: formatGeminiUserError(error),
+    console.log('format-export outer fallback used:', error?.message || error);
+    if (!content) {
+      return res.status(400).json({ error: true, message: 'Contenu vide à exporter.' });
+    }
+    if (format === 'md') {
+      return res.status(200).json({
+        ok: true,
+        format: 'md',
+        formattedMarkdown: `# ${title}\n*${typeLabel}${date ? ` — ${date}` : ''}*\n\n${content}`,
+        btnColor,
+        usedFallback: true,
+      });
+    }
+    const fallbackHtml = sanitizeExportHtml(
+      buildFallbackFormattedHtml({ title, typeLabel, date, content, btnColor })
+    );
+    return res.status(200).json({
+      ok: true,
+      format,
+      formattedHtml: fallbackHtml,
+      btnColor,
+      usedFallback: true,
     });
   }
 }
