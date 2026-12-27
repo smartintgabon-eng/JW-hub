@@ -5,15 +5,32 @@ import { sanitizeFilenameBase } from '../services/exportService';
 
 const TRANSFER_FORMAT = 'jw-study-transfer';
 const TRANSFER_VERSION = 1;
+const COMPACT_VERSION = 2;
 const CODE_PREFIX = 'JWSTUDY1:';
 const HASH_PREFIX = '#jwimport=';
-const MAX_RECOMMENDED_LINK_LENGTH = 16000;
+const MAX_RECOMMENDED_LINK_LENGTH = 4000;
+
+const CORRUPTED_LINK_MESSAGE =
+  'Ce lien de transfert est incomplet ou a été modifié lors du partage (par exemple coupé par une messagerie). Demandez le fichier .jwstudy pour importer l’étude sans erreur.';
 
 export interface JWStudyTransferPackage {
   format: typeof TRANSFER_FORMAT;
   version: typeof TRANSFER_VERSION;
   exportedAt: string;
   study: GeneratedStudy;
+}
+
+interface CompactStudyPayload {
+  v: typeof COMPACT_VERSION;
+  t: GeneratedStudy['type'];
+  ti: string;
+  c: string;
+  d: string;
+  u?: string;
+  p?: string;
+  pt?: string;
+  cat?: HistoryCategory;
+  ts: number;
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -25,10 +42,55 @@ function bytesToBase64Url(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
+function safeDecodeURIComponent(value: string): string {
+  let result = value;
+  for (let i = 0; i < 2; i++) {
+    if (!/%[0-9a-f]{2}/i.test(result)) break;
+    try {
+      const decoded = decodeURIComponent(result);
+      if (decoded === result) break;
+      result = decoded;
+    } catch {
+      break;
+    }
+  }
+  return result;
+}
+
+function sanitizeEncodedPayload(raw: string): string {
+  let cleaned = String(raw || '').trim();
+  // Remove trailing punctuation often attached by chat/mail apps
+  cleaned = cleaned.replace(/[.,;:)>"'\]]+$/g, '');
+  // Decode percent-encoding (e.g. %2E, %2B, %2F, %3D, %20) if messaging app altered the hash
+  cleaned = safeDecodeURIComponent(cleaned);
+  // Stop before any appended query/hash/tracking parameters
+  cleaned = cleaned.split(/[&#?]/)[0];
+  // Remove any whitespace/line breaks injected during copy/paste
+  cleaned = cleaned.replace(/\s+/g, '');
+  // Strip trailing punctuation again in case it was percent-encoded
+  cleaned = cleaned.replace(/[.,;:)>"'\]]+$/g, '');
+  return cleaned;
+}
+
 function base64UrlToBytes(b64url: string): Uint8Array {
-  const padded = b64url.replace(/-/g, '+').replace(/_/g, '/');
-  const padLen = (4 - (padded.length % 4)) % 4;
-  const binary = atob(padded + '='.repeat(padLen));
+  const cleaned = String(b64url || '')
+    .replace(/\s+/g, '')
+    .replace(/-/g, '+')
+    .replace(/_/g, '/')
+    .replace(/=+$/g, '');
+
+  if (!cleaned || cleaned.length % 4 === 1 || !/^[A-Za-z0-9+/]+$/.test(cleaned)) {
+    throw new Error(CORRUPTED_LINK_MESSAGE);
+  }
+
+  const padLen = (4 - (cleaned.length % 4)) % 4;
+  let binary = '';
+  try {
+    binary = atob(cleaned + '='.repeat(padLen));
+  } catch {
+    throw new Error(CORRUPTED_LINK_MESSAGE);
+  }
+
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
@@ -61,27 +123,46 @@ async function compressUtf8(jsonText: string): Promise<string> {
   return `p.${bytesToBase64Url(rawBytes)}`;
 }
 
-async function decompressUtf8(encoded: string): Promise<string> {
+async function decompressUtf8(rawEncoded: string): Promise<string> {
+  const encoded = sanitizeEncodedPayload(rawEncoded);
+  if (!encoded) {
+    throw new Error(CORRUPTED_LINK_MESSAGE);
+  }
+
   const decoder = new TextDecoder();
   if (encoded.startsWith('z.')) {
     if (typeof DecompressionStream === 'undefined') {
-      throw new Error('Votre navigateur ne prend pas en charge la décompression du lien. Utilisez le fichier .jwstudy.');
+      throw new Error(
+        'Votre navigateur ne prend pas en charge la décompression du lien. Utilisez le fichier .jwstudy.'
+      );
     }
     const bytes = base64UrlToBytes(encoded.slice(2));
-    const ds = new DecompressionStream('deflate-raw');
-    const writer = ds.writable.getWriter();
-    const readablePromise = new Response(ds.readable).arrayBuffer();
-    const writePromise = (async () => {
-      await writer.write(bytes);
-      await writer.close();
-    })();
-    const [buf] = await Promise.all([readablePromise, writePromise]);
-    return decoder.decode(buf);
+    try {
+      const ds = new DecompressionStream('deflate-raw');
+      const writer = ds.writable.getWriter();
+      const readablePromise = new Response(ds.readable).arrayBuffer();
+      const writePromise = (async () => {
+        await writer.write(bytes);
+        await writer.close();
+      })();
+      const [buf] = await Promise.all([readablePromise, writePromise]);
+      return decoder.decode(buf);
+    } catch {
+      throw new Error(CORRUPTED_LINK_MESSAGE);
+    }
   }
   if (encoded.startsWith('p.')) {
-    return decoder.decode(base64UrlToBytes(encoded.slice(2)));
+    try {
+      return decoder.decode(base64UrlToBytes(encoded.slice(2)));
+    } catch {
+      throw new Error(CORRUPTED_LINK_MESSAGE);
+    }
   }
-  return decoder.decode(base64UrlToBytes(encoded));
+  try {
+    return decoder.decode(base64UrlToBytes(encoded));
+  } catch {
+    throw new Error(CORRUPTED_LINK_MESSAGE);
+  }
 }
 
 export async function copyTextSafely(text: string): Promise<boolean> {
@@ -138,6 +219,32 @@ export function buildTransferPackage(study: GeneratedStudy): JWStudyTransferPack
   };
 }
 
+export function buildCompactTransferPayload(study: GeneratedStudy): CompactStudyPayload {
+  const compact: CompactStudyPayload = {
+    v: COMPACT_VERSION,
+    t: study.type,
+    ti: String(study.title || 'Étude JW Study').trim(),
+    c: String(study.content || '').trim(),
+    d: String(study.date || new Date().toISOString()).trim(),
+    ts: Number(study.timestamp) || Date.now(),
+  };
+
+  if (study.url && String(study.url).trim()) {
+    compact.u = String(study.url).trim();
+  }
+  if (study.part && String(study.part).trim()) {
+    compact.p = String(study.part).trim();
+  }
+  if (study.preachingType && String(study.preachingType).trim()) {
+    compact.pt = String(study.preachingType).trim();
+  }
+  if (study.category) {
+    compact.cat = study.category;
+  }
+
+  return compact;
+}
+
 export async function exportStudyPackageFile(
   study: GeneratedStudy
 ): Promise<'shared' | 'downloaded' | 'cancelled'> {
@@ -173,8 +280,8 @@ export async function createStudyTransferLink(study: GeneratedStudy): Promise<{
   url: string;
   isLong: boolean;
 }> {
-  const pkg = buildTransferPackage(study);
-  const payload = await compressUtf8(JSON.stringify(pkg));
+  const compact = buildCompactTransferPayload(study);
+  const payload = await compressUtf8(JSON.stringify(compact));
   const baseUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}${window.location.pathname}`
@@ -190,8 +297,8 @@ export async function createStudyTransferCode(study: GeneratedStudy): Promise<{
   code: string;
   isLong: boolean;
 }> {
-  const pkg = buildTransferPackage(study);
-  const payload = await compressUtf8(JSON.stringify(pkg));
+  const compact = buildCompactTransferPayload(study);
+  const payload = await compressUtf8(JSON.stringify(compact));
   const code = `${CODE_PREFIX}${payload}`;
   return {
     code,
@@ -213,6 +320,37 @@ function inferCategory(study: Partial<GeneratedStudy>): HistoryCategory {
 }
 
 function validateAndNormalizeStudy(raw: any): GeneratedStudy {
+  // Handle compact v2 format (used by links & copyable codes)
+  if (raw && raw.v === COMPACT_VERSION && raw.t && raw.c) {
+    const type = String(raw.t || '').toUpperCase();
+    if (!VALID_TYPES.has(type)) {
+      throw new Error("Type d'étude non reconnu dans le lien de transfert.");
+    }
+    const content = String(raw.c || '').trim();
+    if (!content) {
+      throw new Error("L'étude transférée ne contient aucun texte.");
+    }
+    const ts = Number(raw.ts) || Date.now();
+    const preachingType = raw.pt ? String(raw.pt) : undefined;
+    return {
+      id: `import_${ts}_${Math.random().toString(36).slice(2, 6)}`,
+      type: type as GeneratedStudy['type'],
+      title: String(raw.ti || 'Étude importée').trim(),
+      date: String(raw.d || new Date().toISOString()),
+      url: raw.u ? String(raw.u) : undefined,
+      content,
+      timestamp: ts,
+      part: raw.p ? String(raw.p) : undefined,
+      preachingType: preachingType as GeneratedStudy['preachingType'],
+      category: inferCategory({
+        category: raw.cat as HistoryCategory | undefined,
+        type: type as GeneratedStudy['type'],
+        preachingType: preachingType as GeneratedStudy['preachingType'],
+      }),
+    };
+  }
+
+  // Handle v1 .jwstudy package and legacy links/codes
   const candidate =
     raw && raw.format === TRANSFER_FORMAT && raw.study ? raw.study : raw;
 
@@ -244,6 +382,17 @@ function validateAndNormalizeStudy(raw: any): GeneratedStudy {
   };
 }
 
+function extractEncodedFromLink(rawInput: string): string | null {
+  const candidates = [rawInput, safeDecodeURIComponent(rawInput)];
+  for (const text of candidates) {
+    const match = text.match(/(?:#|%23)?jwimport=([\s\S]+)/i);
+    if (match && match[1]) {
+      return match[1];
+    }
+  }
+  return null;
+}
+
 export async function decodeStudyTransfer(rawInput: string): Promise<GeneratedStudy> {
   const trimmed = String(rawInput || '').trim();
   if (!trimmed) {
@@ -252,24 +401,25 @@ export async function decodeStudyTransfer(rawInput: string): Promise<GeneratedSt
 
   let jsonStr = '';
 
-  const hashIdx = trimmed.indexOf(HASH_PREFIX);
-  if (hashIdx >= 0) {
-    const encoded = trimmed.slice(hashIdx + HASH_PREFIX.length).split('&')[0].trim();
-    jsonStr = await decompressUtf8(encoded);
+  const linkEncoded = extractEncodedFromLink(trimmed);
+  if (linkEncoded !== null) {
+    jsonStr = await decompressUtf8(linkEncoded);
   } else if (trimmed.startsWith(CODE_PREFIX)) {
-    const encoded = trimmed.slice(CODE_PREFIX.length).trim();
+    const encoded = trimmed.slice(CODE_PREFIX.length);
     jsonStr = await decompressUtf8(encoded);
   } else if (trimmed.startsWith('{')) {
     jsonStr = trimmed;
   } else {
-    throw new Error('Format non reconnu. Collez un lien #jwimport=, un code JWSTUDY1: ou importez un fichier .jwstudy.');
+    throw new Error(
+      'Format non reconnu. Collez un lien #jwimport=, un code JWSTUDY1: ou importez un fichier .jwstudy.'
+    );
   }
 
   let parsed: any;
   try {
     parsed = JSON.parse(jsonStr);
   } catch {
-    throw new Error('Les données de transfert sont corrompues ou incomplètes.');
+    throw new Error(CORRUPTED_LINK_MESSAGE);
   }
 
   return validateAndNormalizeStudy(parsed);
@@ -290,6 +440,9 @@ export function importStudyIntoHistory(incoming: GeneratedStudy): GeneratedStudy
 }
 
 export function extractHashImportPayload(hash: string): string | null {
-  if (!hash || !hash.includes(HASH_PREFIX)) return null;
-  return hash;
+  if (!hash) return null;
+  if (/(?:#|%23)?jwimport=/i.test(hash)) return hash;
+  const decoded = safeDecodeURIComponent(hash);
+  if (/(?:#|%23)?jwimport=/i.test(decoded)) return decoded;
+  return null;
 }

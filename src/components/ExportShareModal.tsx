@@ -264,6 +264,13 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
   const handleShareGeneratedLink = async () => {
     if (!generatedLink) return;
     setTransferError(null);
+    if (generatedLinkIsLong) {
+      setTransferWarning(
+        'Ce lien est très long et risque d’être coupé par une messagerie : pour un envoi fiable, utilisez plutôt le fichier .jwstudy ci-dessus.'
+      );
+      await handleCopyGeneratedLink();
+      return;
+    }
     try {
       if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
         await navigator.share({
