@@ -13,6 +13,11 @@ import {
 } from './_lib/geminiClient.js';
 import { searchAndScrapeJW, normalizeDirectUrls, fetchSongbookCatalog } from './_lib/jwScraper.js';
 import {
+  normalizeLanguageCode,
+  getLanguageMetaServer,
+  buildLanguageEnforcementDirective,
+} from './_lib/languages.js';
+import {
   buildContentInclusionBlock,
   buildUltraStructuredTemplate,
   buildCompactScrapedBundle,
@@ -189,24 +194,36 @@ export default async function handler(req, res) {
     } = body;
 
     const ai = getAiClient();
-    const userLanguage = settings?.language || 'fr';
+    const userLanguage = normalizeLanguageCode(settings?.language || 'fr');
+    const langMeta = getLanguageMetaServer(userLanguage);
     const userPreferences =
       (settings?.answerPreferences || [])
         .map((p) => p?.text)
         .filter(Boolean)
         .join(', ') || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.';
-    const today = new Date().toLocaleDateString(userLanguage, {
-      weekday: 'long',
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-    });
+    let today = '';
+    try {
+      today = new Date().toLocaleDateString(userLanguage, {
+        weekday: 'long',
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+      });
+    } catch {
+      today = new Date().toLocaleDateString(langMeta.jwLang, {
+        weekday: 'long',
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+      });
+    }
 
     // Fast path for DISCOURS_THEME
     if (type === 'DISCOURS_THEME') {
       const themePrompt = `Génère un thème de discours biblique accrocheur et profond basé sur les publications des Témoins de Jéhovah (jw.org / wol.jw.org).
 Critères : "${input || 'Aucun'}".
-Langue : ${userLanguage}.
+Langue : ${langMeta.instructionName}.
+${buildLanguageEnforcementDirective(userLanguage)}
 Le thème doit être court (moins de 10 mots) et percutant. Ne renvoie QUE le thème, sans guillemets ni texte supplémentaire.`;
 
       const themeRes = await withRetryAndFallback(
@@ -287,7 +304,7 @@ Le thème doit être court (moins de 10 mots) et percutant. Ne renvoie QUE le th
         ai,
         query: searchQuery,
         directUrls,
-        lang: userLanguage,
+        lang: langMeta.jwLang,
         contentOptions,
         deepScraping,
         skipSubLinks: shouldSkipSubLinks,
@@ -307,7 +324,7 @@ Le thème doit être court (moins de 10 mots) et percutant. Ne renvoie QUE le th
     let songbookCatalog = [];
     if (type === 'DISCOURS') {
       try {
-        songbookCatalog = await fetchSongbookCatalog(userLanguage);
+        songbookCatalog = await fetchSongbookCatalog(langMeta.jwLang);
       } catch (songErr) {
         console.log('Songbook catalog unavailable:', songErr?.message || songErr);
         songbookCatalog = [];

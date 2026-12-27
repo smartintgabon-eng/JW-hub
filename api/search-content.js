@@ -25,6 +25,11 @@ import {
   cleanArticleTitle,
 } from './_lib/jwScraper.js';
 import {
+  normalizeLanguageCode,
+  getLanguageMetaServer,
+  buildLanguageEnforcementDirective,
+} from './_lib/languages.js';
+import {
   buildContentInclusionBlock,
   buildUltraStructuredTemplate,
   buildCompactScrapedBundle,
@@ -173,18 +178,29 @@ export default async function handler(req, res) {
     }
 
     const ai = getAiClient();
-    const userLanguage = settings?.language || 'fr';
+    const userLanguage = normalizeLanguageCode(settings?.language || 'fr');
+    const langMeta = getLanguageMetaServer(userLanguage);
     const userPreferences =
       (settings?.answerPreferences || [])
         .map((p) => p?.text)
         .filter(Boolean)
         .join(', ') || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.';
-    const today = new Date().toLocaleDateString(userLanguage, {
-      weekday: 'long',
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-    });
+    let today = '';
+    try {
+      today = new Date().toLocaleDateString(userLanguage, {
+        weekday: 'long',
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+      });
+    } catch {
+      today = new Date().toLocaleDateString(langMeta.jwLang, {
+        weekday: 'long',
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+      });
+    }
 
     const deepScraping = Boolean(contentOptions?.deepScraping || body.deepScraping);
     const directUrls = normalizeDirectUrls(questionOrSubject, [
@@ -205,7 +221,7 @@ export default async function handler(req, res) {
         ai,
         query: questionOrSubject,
         directUrls,
-        lang: userLanguage,
+        lang: langMeta.jwLang,
         contentOptions,
         deepScraping: false,
         skipSubLinks: true,
@@ -213,7 +229,7 @@ export default async function handler(req, res) {
         skipAiGrounding: true,
       });
 
-      const siteCfg = getSiteConfig(userLanguage);
+      const siteCfg = getSiteConfig(langMeta.jwLang);
       const primaryPage = bundle.scrapedPages?.[0];
       // Always preserve the user's exact link when directUrls were provided
       const userOrResolvedUrl = directUrls[0] || bundle.urls?.[0] || siteCfg.wolHome;
@@ -234,7 +250,8 @@ export default async function handler(req, res) {
             bundle.publicationInfo?.matchedTitle ||
             bundle.publicationLabel ||
             cleanQuery;
-          const previewPrompt = `Extrais les métadonnées exactes en langue "${userLanguage}" correspondant STRICTEMENT à la requête ou publication demandée.
+          const previewPrompt = `Extrais les métadonnées exactes en langue **${langMeta.instructionName}** correspondant STRICTEMENT à la requête ou publication demandée.
+${buildLanguageEnforcementDirective(userLanguage)}
 Requête utilisateur : "${questionOrSubject}"
 Lien cible : "${userOrResolvedUrl}"
 Nom et date de publication : "${resolvedPubInfos}"
@@ -356,7 +373,8 @@ ${rawContext}
       const unifiedPrompt =
         directUrls.length > 0
           ? `Analyse l'article ou la publication JW.ORG correspondant à cette URL exacte : ${directUrls[0]}
-${bundle.publicationLabel ? `Publication identifiée : ${bundle.publicationLabel}\n` : ''}Réponds en langue "${userLanguage}" STRICTEMENT avec ces lignes exactes (sans aucune description générique de site) :
+${bundle.publicationLabel ? `Publication identifiée : ${bundle.publicationLabel}\n` : ''}Réponds en langue **${langMeta.instructionName}** STRICTEMENT avec ces lignes exactes (sans aucune description générique de site) :
+${buildLanguageEnforcementDirective(userLanguage)}
 TITRE: [titre exact de l'article ou de la publication]
 PUBLICATION_INFOS: [nom exact et date de la publication, ex: La Tour de Garde — Janvier 2026]
 RESUME: [bref résumé fidèle en 1-2 phrases]
@@ -366,7 +384,8 @@ VERSET_CLE: [verset biblique clé principal, ex: Jean 17:3]
 IMAGE_URL: ${primaryImage || 'Aucune'}
 URL: ${directUrls[0]}
 CONTEXTE: [résumé détaillé des paragraphes, questions et versets clés de l'article]`
-          : `Recherche sur les publications des Témoins de Jéhovah (${siteCfg.wolHome} et ${siteCfg.jwSearchBase}) le sujet exact en langue "${userLanguage}" : "${cleanQuery}".
+          : `Recherche sur les publications des Témoins de Jéhovah (${siteCfg.wolHome} et ${siteCfg.jwSearchBase}) le sujet exact en langue **${langMeta.instructionName}** : "${cleanQuery}".
+${buildLanguageEnforcementDirective(userLanguage)}
 Réponds STRICTEMENT avec ces lignes exactes (sans aucune description générique de site) :
 TITRE: [titre exact correspondant à la requête "${cleanQuery}"]
 PUBLICATION_INFOS: [nom et date de la publication de référence]
@@ -465,7 +484,7 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       ai,
       query: questionOrSubject,
       directUrls,
-      lang: userLanguage,
+      lang: langMeta.jwLang,
       contentOptions,
       deepScraping,
       skipSubLinks: !deepScraping && !isDirectUrlOnly,

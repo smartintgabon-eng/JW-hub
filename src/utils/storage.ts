@@ -1,6 +1,7 @@
 
 // src/utils/storage.ts
 import { HistoryCategory, GeneratedStudy, AppSettings } from '../types.ts'; 
+import { detectUserLanguage, isSupportedLanguage } from '../i18n/languages.ts';
 
 const SETTINGS_KEY = 'jw_study_pro_settings';
 const HISTORY_KEY = 'jw_study_pro_history';
@@ -13,18 +14,19 @@ const defaultSettings: AppSettings = {
   autoSave: true, 
   modelName: 'gemini-4-hydrogen', 
   answerPreferences: [], // Default to an empty array
-  language: 'fr', // Default language
+  language: 'fr', // Overridden automatically with detectUserLanguage() when no language is saved
 };
 
 export const getSettings = (): AppSettings => {
   try {
     const savedSettings = localStorage.getItem(SETTINGS_KEY);
     const parsed = savedSettings ? JSON.parse(savedSettings) : {};
+    const detectedLang = detectUserLanguage();
 
     const settings: AppSettings = {
       ...defaultSettings,
       ...parsed,
-      language: ['fr', 'en', 'es'].includes(parsed?.language) ? parsed.language : defaultSettings.language,
+      language: isSupportedLanguage(parsed?.language) ? parsed.language : detectedLang,
       bgColor: parsed?.bgColor || defaultSettings.bgColor,
       btnColor: parsed?.btnColor || defaultSettings.btnColor,
     };

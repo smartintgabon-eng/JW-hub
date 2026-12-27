@@ -3,6 +3,7 @@ import { AppSettings, GeneratedStudy } from '../types.ts';
 import { saveInputState, loadInputState } from '../utils/storage.ts';
 import { Search, Loader2, BookOpen, Plus, Minus } from 'lucide-react';
 import { callGenerateContentApi } from '../services/apiService.ts';
+import { useI18n } from '../i18n/I18nContext.tsx';
 
 import ContentInclusion, { ContentOptions } from './ContentInclusion.tsx';
 
@@ -15,41 +16,8 @@ interface Props {
 export type DiscoursType = 'normal' | 'jeudi' | 'dimanche' | 'special';
 export type DiscoursTime = '5min' | '10min' | '30min' | '40min' | '1h' | 'custom';
 
-const getLocalizedText = (settings: AppSettings, key: string) => {
-  const texts: { [key: string]: { [lang: string]: string } } = {
-    'selectDiscoursType': { 'fr': 'Sélectionnez le type de discours', 'en': 'Select discourse type' },
-    'normalDiscours': { 'fr': 'Discours Normal', 'en': 'Normal Discourse' },
-    'jeudiDiscours': { 'fr': 'Discours du Jeudi', 'en': 'Thursday Discourse' },
-    'dimancheDiscours': { 'fr': 'Discours du Dimanche', 'en': 'Sunday Discourse' },
-    'specialDiscours': { 'fr': 'Discours Spécial', 'en': 'Special Discourse' },
-    'selectTime': { 'fr': 'Sélectionnez le temps', 'en': 'Select time' },
-    'customTime': { 'fr': 'Temps personnalisé (min)', 'en': 'Custom time (min)' },
-    'enterTheme': { 'fr': 'Entrez le thème du discours', 'en': 'Enter discourse theme' },
-    'generateTheme': { 'fr': 'Générer un thème', 'en': 'Generate a theme' },
-    'themeCriteria': { 'fr': 'Critères pour le thème (optionnel)', 'en': 'Criteria for theme (optional)' },
-    'confirmTheme': { 'fr': 'Confirmer le thème', 'en': 'Confirm theme' },
-    'changeTheme': { 'fr': 'Changer le thème', 'en': 'Change theme' },
-    'themeConfirmed': { 'fr': 'Thème confirmé', 'en': 'Theme confirmed' },
-    'addReferences': { 'fr': 'Ajouter des références (articles, images, vidéos)', 'en': 'Add references (articles, images, videos)' },
-    'articleReference': { 'fr': 'Référence article (lien jw.org ou wol.jw.org)', 'en': 'Article reference (jw.org or wol.jw.org link)' },
-    'imageReference': { 'fr': 'Référence image (description)', 'en': 'Image reference (description)' },
-    'videoReference': { 'fr': 'Référence vidéo (description)', 'en': 'Video reference (description)' },
-    'addPointToReinforce': { 'fr': 'Ajouter un point à renforcer pour l\'assemblée', 'en': 'Add point to reinforce for the congregation' },
-    'addStrengths': { 'fr': 'Ajouter les points forts de l\'assemblée', 'en': 'Add congregation strengths' },
-    'addEncouragements': { 'fr': 'Ajouter des encouragements (optionnel)', 'en': 'Add encouragements (optional)' },
-    'generateDiscours': { 'fr': 'Générer le Discours', 'en': 'Generate Discourse' },
-    'generatingDiscours': { 'fr': 'Génération du discours en cours...', 'en': 'Generating discourse...' },
-    'generationFailed': { 'fr': 'Échec de la génération. Veuillez réessayer dans quelques instants.', 'en': 'Generation failed. Please try again in a moment.' },
-    'enterValue': { 'fr': 'Veuillez entrer une valeur.', 'en': 'Please enter a value.' },
-    'themeGenerationInProgress': { 'fr': 'Génération du thème en cours...', 'en': 'Generating theme...' },
-    'noThemeFound': { 'fr': 'Aucun thème trouvé.', 'en': 'No theme found.' },
-    'themeGenerationError': { 'fr': 'Erreur lors de la génération du thème.', 'en': 'Error generating theme.' },
-    'invalidTime': { 'fr': 'Temps invalide. Doit être entre 1 et 15 minutes.', 'en': 'Invalid time. Must be between 1 and 15 minutes.' },
-  };
-  return texts[key]?.[settings.language] || texts[key]?.['fr'];
-};
-
 const DiscoursTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoadingMessage }) => {
+  const { t, language } = useI18n();
   const [discoursType, setDiscoursType] = useState<DiscoursType>(loadInputState('discours-type', 'normal'));
   const [time, setTime] = useState<DiscoursTime | string>(loadInputState('discours-time', ''));
   const [customTime, setCustomTime] = useState<number | ''>(loadInputState('discours-custom-time', ''));
@@ -101,12 +69,12 @@ const DiscoursTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoading
 
   const handleGenerateTheme = async () => {
     if (!themeCriteria.trim() && !theme.trim()) {
-      setError(getLocalizedText(settings, 'enterValue'));
+      setError(t('discEnterValueError'));
       return;
     }
     setLoading(true);
     setError(null);
-    setGlobalLoadingMessage(getLocalizedText(settings, 'themeGenerationInProgress'));
+    setGlobalLoadingMessage(t('discThemeGenProgress'));
 
     try {
       const result = await callGenerateContentApi(
@@ -122,10 +90,10 @@ const DiscoursTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoading
         setTheme(generatedTheme);
         setThemeConfirmed(generatedTheme);
       } else {
-        setError(getLocalizedText(settings, 'noThemeFound'));
+        setError(t('discNoThemeFound'));
       }
     } catch (err: any) {
-      setError(err.message || getLocalizedText(settings, 'themeGenerationError'));
+      setError(err.message || t('discThemeGenError'));
     } finally {
       setLoading(false);
       setGlobalLoadingMessage(null);
@@ -136,7 +104,7 @@ const DiscoursTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoading
     <div className="mb-8">
       <div className="flex items-center justify-between mb-4">
         <h3 className="text-2xl font-black uppercase tracking-tight" style={{ color: 'var(--btn-color)' }}>{title}</h3>
-        <span className="text-xs font-bold px-3 py-1 rounded-full bg-white/10">Étape {currentStep}/{totalSteps}</span>
+        <span className="text-xs font-bold px-3 py-1 rounded-full bg-white/10">{t('predStep')} {currentStep}/{totalSteps}</span>
       </div>
       <div className="w-full bg-white/10 h-2 rounded-full overflow-hidden">
         <div 
@@ -159,7 +127,7 @@ const DiscoursTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoading
 
     return (
       <div className="space-y-4">
-        <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{getLocalizedText(settings, 'selectTime')}</label>
+        <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{t('discSelectTimeLabel')}</label>
         <select value={time} onChange={(e) => setTime(e.target.value as DiscoursTime)} className="w-full bg-black/40 border border-white/10 rounded-2xl p-5 outline-none focus:border-[var(--btn-color)]">
           <option value="">--</option>
           {timeOptions.map(opt => <option key={opt} value={opt}>{opt}</option>)}
@@ -169,7 +137,7 @@ const DiscoursTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoading
             type="number"
             value={customTime}
             onChange={(e) => setCustomTime(Number(e.target.value) || '')}
-            placeholder={getLocalizedText(settings, 'customTime')}
+            placeholder={t('discCustomTimeLabel')}
             className="w-full bg-black/40 border border-white/10 rounded-2xl p-5 outline-none focus:border-[var(--btn-color)]"
             min={discoursType === 'jeudi' ? 1 : undefined}
             max={discoursType === 'jeudi' ? 15 : undefined}
@@ -183,14 +151,14 @@ const DiscoursTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoading
     if (discoursType === 'jeudi') {
       return (
         <div className="space-y-6">
-          <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{getLocalizedText(settings, 'articleReference')}</label>
+          <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{t('discArticleRefLabel')}</label>
           {articleReferences.map((ref, i) => (
             <div key={i} className="flex gap-2 items-center">
-              <input type="text" value={ref} onChange={(e) => updateReference(setArticleReferences, i, e.target.value)} placeholder="Lien jw.org ou wol.jw.org" className="flex-1 bg-black/40 border border-white/10 rounded-2xl p-4 outline-none focus:border-[var(--btn-color)]" />
+              <input type="text" value={ref} onChange={(e) => updateReference(setArticleReferences, i, e.target.value)} placeholder={t('discArticleRefPlaceholder')} className="flex-1 bg-black/40 border border-white/10 rounded-2xl p-4 outline-none focus:border-[var(--btn-color)]" />
               <button onClick={() => removeReference(setArticleReferences, i)} className="p-3 text-red-400 bg-red-400/10 rounded-xl"><Minus size={16} /></button>
             </div>
           ))}
-          <button onClick={() => addReference(setArticleReferences)} className="w-full py-4 bg-white/10 hover:bg-white/20 rounded-xl font-bold uppercase text-xs transition-all flex items-center justify-center gap-2"><Plus size={16} /> Ajouter un lien article</button>
+          <button onClick={() => addReference(setArticleReferences)} className="w-full py-4 bg-white/10 hover:bg-white/20 rounded-xl font-bold uppercase text-xs transition-all flex items-center justify-center gap-2"><Plus size={16} /> {t('discAddArticleRef')}</button>
         </div>
       );
     }
@@ -202,38 +170,38 @@ const DiscoursTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoading
       <div className="space-y-6">
         {showImages && (
           <div className="space-y-4">
-            <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{getLocalizedText(settings, 'imageReference')}</label>
+            <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{t('discImageRefLabel')}</label>
             {imageReferences.map((ref, i) => (
               <div key={i} className="flex gap-2 items-center">
-                <input type="text" value={ref} onChange={(e) => updateReference(setImageReferences, i, e.target.value)} placeholder="Description de l'image à trouver" className="flex-1 bg-black/40 border border-white/10 rounded-2xl p-4 outline-none focus:border-[var(--btn-color)]" />
+                <input type="text" value={ref} onChange={(e) => updateReference(setImageReferences, i, e.target.value)} placeholder={t('discImageRefPlaceholder')} className="flex-1 bg-black/40 border border-white/10 rounded-2xl p-4 outline-none focus:border-[var(--btn-color)]" />
                 <button onClick={() => removeReference(setImageReferences, i)} className="p-3 text-red-400 bg-red-400/10 rounded-xl"><Minus size={16} /></button>
               </div>
             ))}
-            <button onClick={() => addReference(setImageReferences)} className="w-full py-4 bg-white/10 hover:bg-white/20 rounded-xl font-bold uppercase text-xs transition-all flex items-center justify-center gap-2"><Plus size={16} /> Ajouter une image</button>
+            <button onClick={() => addReference(setImageReferences)} className="w-full py-4 bg-white/10 hover:bg-white/20 rounded-xl font-bold uppercase text-xs transition-all flex items-center justify-center gap-2"><Plus size={16} /> {t('discAddImageRef')}</button>
           </div>
         )}
 
         {showVideos && (discoursType === 'normal' || discoursType === 'dimanche' || discoursType === 'special') && (
           <div className="space-y-4">
-            <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{getLocalizedText(settings, 'videoReference')}</label>
+            <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{t('discVideoRefLabel')}</label>
             {videoReferences.map((ref, i) => (
               <div key={i} className="flex gap-2 items-center">
-                <input type="text" value={ref} onChange={(e) => updateReference(setVideoReferences, i, e.target.value)} placeholder="Description de la vidéo à trouver" className="flex-1 bg-black/40 border border-white/10 rounded-2xl p-4 outline-none focus:border-[var(--btn-color)]" />
+                <input type="text" value={ref} onChange={(e) => updateReference(setVideoReferences, i, e.target.value)} placeholder={t('discVideoRefPlaceholder')} className="flex-1 bg-black/40 border border-white/10 rounded-2xl p-4 outline-none focus:border-[var(--btn-color)]" />
                 <button onClick={() => removeReference(setVideoReferences, i)} className="p-3 text-red-400 bg-red-400/10 rounded-xl"><Minus size={16} /></button>
               </div>
             ))}
-            <button onClick={() => addReference(setVideoReferences)} className="w-full py-4 bg-white/10 hover:bg-white/20 rounded-xl font-bold uppercase text-xs transition-all flex items-center justify-center gap-2"><Plus size={16} /> Ajouter une vidéo</button>
+            <button onClick={() => addReference(setVideoReferences)} className="w-full py-4 bg-white/10 hover:bg-white/20 rounded-xl font-bold uppercase text-xs transition-all flex items-center justify-center gap-2"><Plus size={16} /> {t('discAddVideoRef')}</button>
           </div>
         )}
 
-        <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{getLocalizedText(settings, 'articleReference')}</label>
+        <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{t('discArticleRefLabel')}</label>
         {articleReferences.map((ref, i) => (
           <div key={i} className="flex gap-2 items-center">
-            <input type="text" value={ref} onChange={(e) => updateReference(setArticleReferences, i, e.target.value)} placeholder="Lien jw.org ou wol.jw.org" className="flex-1 bg-black/40 border border-white/10 rounded-2xl p-4 outline-none focus:border-[var(--btn-color)]" />
+            <input type="text" value={ref} onChange={(e) => updateReference(setArticleReferences, i, e.target.value)} placeholder={t('discArticleRefPlaceholder')} className="flex-1 bg-black/40 border border-white/10 rounded-2xl p-4 outline-none focus:border-[var(--btn-color)]" />
             <button onClick={() => removeReference(setArticleReferences, i)} className="p-3 text-red-400 bg-red-400/10 rounded-xl"><Minus size={16} /></button>
           </div>
         ))}
-        <button onClick={() => addReference(setArticleReferences)} className="w-full py-4 bg-white/10 hover:bg-white/20 rounded-xl font-bold uppercase text-xs transition-all flex items-center justify-center gap-2"><Plus size={16} /> Ajouter un lien article</button>
+        <button onClick={() => addReference(setArticleReferences)} className="w-full py-4 bg-white/10 hover:bg-white/20 rounded-xl font-bold uppercase text-xs transition-all flex items-center justify-center gap-2"><Plus size={16} /> {t('discAddArticleRef')}</button>
       </div>
     );
   };
@@ -242,26 +210,26 @@ const DiscoursTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoading
     if (discoursType === 'special') {
       return (
         <div className="space-y-6">
-          <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{getLocalizedText(settings, 'addPointToReinforce')}</label>
+          <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{t('discPointReinforceLabel')}</label>
           {pointsToReinforce.map((point, i) => (
             <div key={i} className="flex gap-2 items-center">
-              <input type="text" value={point} onChange={(e) => updateReference(setPointsToReinforce, i, e.target.value)} placeholder="Ex: Améliorer la participation aux réunions" className="flex-1 bg-black/40 border border-white/10 rounded-2xl p-4 outline-none focus:border-[var(--btn-color)]" />
+              <input type="text" value={point} onChange={(e) => updateReference(setPointsToReinforce, i, e.target.value)} placeholder={t('discPointReinforcePlaceholder')} className="flex-1 bg-black/40 border border-white/10 rounded-2xl p-4 outline-none focus:border-[var(--btn-color)]" />
               <button onClick={() => removeReference(setPointsToReinforce, i)} className="p-3 text-red-400 bg-red-400/10 rounded-xl"><Minus size={16} /></button>
             </div>
           ))}
-          <button onClick={() => addReference(setPointsToReinforce)} className="w-full py-4 bg-white/10 hover:bg-white/20 rounded-xl font-bold uppercase text-xs transition-all flex items-center justify-center gap-2"><Plus size={16} /> Ajouter un point à renforcer</button>
+          <button onClick={() => addReference(setPointsToReinforce)} className="w-full py-4 bg-white/10 hover:bg-white/20 rounded-xl font-bold uppercase text-xs transition-all flex items-center justify-center gap-2"><Plus size={16} /> {t('discAddPointReinforce')}</button>
 
-          <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{getLocalizedText(settings, 'addStrengths')}</label>
+          <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{t('discStrengthsLabel')}</label>
           {strengths.map((strength, i) => (
             <div key={i} className="flex gap-2 items-center">
-              <input type="text" value={strength} onChange={(e) => updateReference(setStrengths, i, e.target.value)} placeholder="Ex: Excellente hospitalité" className="flex-1 bg-black/40 border border-white/10 rounded-2xl p-4 outline-none focus:border-[var(--btn-color)]" />
+              <input type="text" value={strength} onChange={(e) => updateReference(setStrengths, i, e.target.value)} placeholder={t('discStrengthsPlaceholder')} className="flex-1 bg-black/40 border border-white/10 rounded-2xl p-4 outline-none focus:border-[var(--btn-color)]" />
               <button onClick={() => removeReference(setStrengths, i)} className="p-3 text-red-400 bg-red-400/10 rounded-xl"><Minus size={16} /></button>
             </div>
           ))}
-          <button onClick={() => addReference(setStrengths)} className="w-full py-4 bg-white/10 hover:bg-white/20 rounded-xl font-bold uppercase text-xs transition-all flex items-center justify-center gap-2"><Plus size={16} /> Ajouter un point fort</button>
+          <button onClick={() => addReference(setStrengths)} className="w-full py-4 bg-white/10 hover:bg-white/20 rounded-xl font-bold uppercase text-xs transition-all flex items-center justify-center gap-2"><Plus size={16} /> {t('discAddStrengths')}</button>
 
-          <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{getLocalizedText(settings, 'addEncouragements')}</label>
-          <textarea value={encouragements} onChange={(e) => setEncouragements(e.target.value)} placeholder="Ex: Continuez à montrer de l'amour..." className="w-full h-32 bg-black/40 border border-white/10 rounded-2xl p-5 outline-none focus:border-[var(--btn-color)] transition-all resize-none text-sm" />
+          <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{t('discEncouragementsLabel')}</label>
+          <textarea value={encouragements} onChange={(e) => setEncouragements(e.target.value)} placeholder={t('discEncouragementsPlaceholder')} className="w-full h-32 bg-black/40 border border-white/10 rounded-2xl p-5 outline-none focus:border-[var(--btn-color)] transition-all resize-none text-sm" />
         </div>
       );
     }
@@ -270,18 +238,18 @@ const DiscoursTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoading
 
   const handleGenerateDiscours = async () => {
     if (!themeConfirmed) {
-      setError(getLocalizedText(settings, 'confirmTheme'));
+      setError(t('discConfirmThemeBtn'));
       return;
     }
     if (discoursType === 'jeudi' && time === 'custom' && (customTime === '' || customTime < 1 || customTime > 15)) {
-      setError(getLocalizedText(settings, 'invalidTime'));
+      setError(t('discInvalidTimeError'));
       return;
     }
 
     setLoading(true);
     setError(null);
     setStreamingText("");
-    setGlobalLoadingMessage(getLocalizedText(settings, 'generatingDiscours'));
+    setGlobalLoadingMessage(t('discGenerating'));
 
     try {
       const result = await callGenerateContentApi(
@@ -310,7 +278,7 @@ const DiscoursTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoading
         id: Date.now().toString(),
         type: 'DISCOURS',
         title: themeConfirmed,
-        date: new Date().toLocaleDateString(settings.language === 'fr' ? 'fr-FR' : settings.language === 'es' ? 'es-ES' : 'en-US'),
+        date: (() => { try { return new Date().toLocaleDateString(language); } catch { return new Date().toLocaleDateString('fr-FR'); } })(),
         content: result.text,
         timestamp: Date.now(),
         category: `discours_${discoursType}` as any,
@@ -335,7 +303,7 @@ const DiscoursTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoading
       setStreamingText("");
 
     } catch (err: any) {
-      setError(err.message || getLocalizedText(settings, 'generationFailed'));
+      setError(err.message || t('studyGenerationFailed'));
     } finally {
       setLoading(false);
       setGlobalLoadingMessage(null);
@@ -345,25 +313,25 @@ const DiscoursTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoading
   return (
     <div className="max-w-4xl mx-auto space-y-8">
       <div className="bg-white/5 border border-white/10 rounded-[2.5rem] p-10 shadow-2xl relative overflow-hidden">
-        {renderStepIndicator(!themeConfirmed ? 1 : 2, 2, getLocalizedText(settings, 'discours'))}
+        {renderStepIndicator(!themeConfirmed ? 1 : 2, 2, t('discours'))}
 
         {!themeConfirmed ? (
           <div className="space-y-6">
-            <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{getLocalizedText(settings, 'selectDiscoursType')}</label>
+            <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{t('discSelectTypeLabel')}</label>
             <select value={discoursType} onChange={(e) => setDiscoursType(e.target.value as DiscoursType)} className="w-full bg-black/40 border border-white/10 rounded-2xl p-5 outline-none focus:border-[var(--btn-color)]">
-              <option value="normal">{getLocalizedText(settings, 'normalDiscours')}</option>
-              <option value="jeudi">{getLocalizedText(settings, 'jeudiDiscours')}</option>
-              <option value="dimanche">{getLocalizedText(settings, 'dimancheDiscours')}</option>
-              <option value="special">{getLocalizedText(settings, 'specialDiscours')}</option>
+              <option value="normal">{t('discNormalTitle')}</option>
+              <option value="jeudi">{t('discThursdayHeading')}</option>
+              <option value="dimanche">{t('discSundayHeading')}</option>
+              <option value="special">{t('discSpecialTitle')}</option>
             </select>
 
             {renderTimeSelection()}
 
-            <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{getLocalizedText(settings, 'enterTheme')}</label>
-            <input type="text" value={theme} onChange={(e) => setTheme(e.target.value)} placeholder="Ex: Les bienfaits du Royaume de Dieu" className="w-full bg-black/40 border border-white/10 rounded-2xl p-5 outline-none focus:border-[var(--btn-color)]" />
+            <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{t('discEnterThemePlaceholder')}</label>
+            <input type="text" value={theme} onChange={(e) => setTheme(e.target.value)} placeholder={t('discEnterThemePlaceholder')} className="w-full bg-black/40 border border-white/10 rounded-2xl p-5 outline-none focus:border-[var(--btn-color)]" />
 
-            <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{getLocalizedText(settings, 'themeCriteria')}</label>
-            <textarea value={themeCriteria} onChange={(e) => setThemeCriteria(e.target.value)} placeholder="Ex: Thème pour les jeunes, encourageant, basé sur Psaumes" className="w-full h-24 bg-black/40 border border-white/10 rounded-2xl p-5 outline-none focus:border-[var(--btn-color)] resize-none" />
+            <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest">{t('discThemeCriteriaPlaceholder')}</label>
+            <textarea value={themeCriteria} onChange={(e) => setThemeCriteria(e.target.value)} placeholder={t('discThemeCriteriaPlaceholder')} className="w-full h-24 bg-black/40 border border-white/10 rounded-2xl p-5 outline-none focus:border-[var(--btn-color)] resize-none" />
 
             {error && <div className="p-4 bg-red-400/10 text-red-400 rounded-xl text-xs font-bold">{error}</div>}
 
@@ -374,17 +342,17 @@ const DiscoursTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoading
               className="w-full py-6 rounded-2xl font-black uppercase tracking-widest flex items-center justify-center gap-3 active:scale-95 disabled:opacity-30"
             >
               {loading ? <Loader2 className="animate-spin" /> : <Search />}
-              {getLocalizedText(settings, 'generateTheme')}
+              {t('discGenerateThemeBtn')}
             </button>
           </div>
         ) : (
           <div className="animate-in fade-in zoom-in duration-500 space-y-8">
             <div className="p-8 bg-white/5 border border-white/10 rounded-[2rem] flex flex-col md:flex-row gap-8 items-center">
               <div className="flex-1 text-center md:text-left">
-                <span className="text-[10px] font-black uppercase text-[var(--btn-color)] tracking-widest">{getLocalizedText(settings, 'themeConfirmed')}</span>
+                <span className="text-[10px] font-black uppercase text-[var(--btn-color)] tracking-widest">{t('discThemeConfirmedLabel')}</span>
                 <h3 className="text-2xl font-black mt-1 uppercase tracking-tight">{themeConfirmed}</h3>
               </div>
-              <button onClick={() => setThemeConfirmed(null)} className="text-xs font-bold opacity-30 hover:opacity-100 uppercase underline">{getLocalizedText(settings, 'changeTheme')}</button>
+              <button onClick={() => setThemeConfirmed(null)} className="text-xs font-bold opacity-30 hover:opacity-100 uppercase underline">{t('discChangeThemeBtn')}</button>
             </div>
 
             {streamingText && (
@@ -407,7 +375,7 @@ const DiscoursTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoading
               className="w-full py-8 rounded-2xl font-black uppercase tracking-widest shadow-2xl flex items-center justify-center gap-4 active:scale-95 disabled:opacity-30"
             >
               {loading ? <Loader2 className="animate-spin" /> : <BookOpen size={32} />}
-              {getLocalizedText(settings, 'generateDiscours')}
+              {t('discGenerateNormalBtn')}
             </button>
           </div>
         )}

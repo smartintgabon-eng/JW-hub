@@ -1,4 +1,5 @@
 import { getSiteConfig } from './jwScraper.js';
+import { getLanguageMetaServer, buildLanguageEnforcementDirective } from './languages.js';
 
 export const DETAILED_EXCERPT_VERSE_GUIDE = `[Réponse développée citant entre guillemets (« ... ») les extraits exacts pertinents de l'article/paragraphe ET expliquant clairement chaque verset biblique utilisé ou cité (*Traduction du monde nouveau*) selon ces règles précises : (1) Indique naturellement la référence biblique au début ou au milieu de l'explication selon le sens ; (2) S'il y a plusieurs versets qui soutiennent une même idée ou une idée similaire dans la question ou le paragraphe, regroupe-les dans une explication commune tout en montrant explicitement comment ils convergent ensemble ; (3) S'il y a plusieurs versets apportant des idées différentes, passe à la ligne avec un sous-point dédié par verset (ex. \`    - **Référence :** ...\`) ; (4) Combine les deux approches (groupe commun pour les versets similaires + sous-points distincts pour les autres) dès que le passage comporte les deux cas.]`;
 
@@ -150,7 +151,8 @@ export function buildUltraStructuredTemplate({
   ministryExpandedFormat = false,
   studyExpandedFormat = false,
 }) {
-  const siteCfg = getSiteConfig(lang);
+  const langMeta = getLanguageMetaServer(lang);
+  const siteCfg = getSiteConfig(langMeta.jwLang);
   const baseUrls = scrapedBundle?.urls?.length > 0 ? scrapedBundle.urls : [siteCfg.wolHome, siteCfg.jwSearchBase];
   const mergedTargetUrls =
     searchSynthesisMode && scrapedBundle?.jwSearchUrl && !baseUrls.includes(scrapedBundle.jwSearchUrl)
@@ -249,7 +251,8 @@ ${pillarHierarchyBlock}
 
 PARAMÈTRES UTILISATEUR :
 - Type : ${modeTitle}
-- Langue de rédaction : ${lang}
+- Langue de rédaction : ${langMeta.instructionName}
+- ${buildLanguageEnforcementDirective(lang)}
 - Préférences de réponse de l'utilisateur (À APPLIQUER STRICTEMENT) : ${userPreferences || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.'}
 - Saisie / Requête : "${sourceInput}"
 - URLs à lister UNIQUEMENT tout en bas dans la section ## Sources (ne jamais citer les noms de sites dans le corps de la réponse) :
@@ -470,7 +473,8 @@ export function buildMinistrySinglePartPrompt({
   diagnostic = 'Diagnostic : [Lien Direct + Scraping WOL]',
   compact = false,
 }) {
-  const siteCfg = getSiteConfig(lang);
+  const langMeta = getLanguageMetaServer(lang);
+  const siteCfg = getSiteConfig(langMeta.jwLang);
   const ctx = partitionMinistryContext(scrapedBundle, sourceInput, compact);
   const urlList = scrapedBundle?.urls?.length > 0 ? scrapedBundle.urls : [siteCfg.wolHome];
 
@@ -540,7 +544,8 @@ o **Applications :**
 
 PARAMÈTRES UTILISATEUR :
 - Mode ciblé : Section unique "${sectionTitle}" (Ne traite AUCUNE autre section du cahier)
-- Langue : ${lang} | Date : ${today} | Semaine / Thème : "${themeTitle}"
+- Langue : ${langMeta.instructionName} | Date : ${today} | Semaine / Thème : "${themeTitle}"
+- ${buildLanguageEnforcementDirective(lang)}
 - Préférences utilisateur : ${userPreferences || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.'}
 - Saisie : "${sourceInput}"
 - URLs ciblées :
@@ -577,10 +582,12 @@ export function buildMinistrySectionPrompts({
   contentInclusionBlock = '',
   diagnostic = 'Diagnostic : [Lien Direct + Scraping WOL]',
 }) {
-  const siteCfg = getSiteConfig(lang);
+  const langMeta = getLanguageMetaServer(lang);
+  const siteCfg = getSiteConfig(langMeta.jwLang);
   const urlList = scrapedBundle?.urls?.length > 0 ? scrapedBundle.urls : [siteCfg.wolHome];
   const baseHeader = `Tu es un assistant expert pour la préparation complète de la réunion "Vie Chrétienne et Ministère" des Témoins de Jéhovah.
-- Langue : ${lang} | Date du jour : ${today} | Semaine / Thème : "${themeTitle}"
+- Langue : ${langMeta.instructionName} | Date du jour : ${today} | Semaine / Thème : "${themeTitle}"
+- ${buildLanguageEnforcementDirective(lang)}
 - Saisie utilisateur : "${sourceInput}"
 - Préférences utilisateur : ${userPreferences || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.'}
 - RÈGLES STRICTES : Markdown GFM uniquement (ZÉRO balise HTML), zéro métadiscours introductif, aucune hallucination.`;
@@ -823,10 +830,12 @@ export function buildWatchtowerChunkPrompts({
   contentInclusionBlock = '',
   diagnostic = 'Diagnostic : [Lien Direct + Scraping WOL]',
 }) {
-  const siteCfg = getSiteConfig(lang);
+  const langMeta = getLanguageMetaServer(lang);
+  const siteCfg = getSiteConfig(langMeta.jwLang);
   const urlList = scrapedBundle?.urls?.length > 0 ? scrapedBundle.urls : [siteCfg.wolHome];
   const baseHeader = `Tu es un assistant expert pour l'étude approfondie de *La Tour de Garde* des Témoins de Jéhovah.
-- Langue : ${lang} | Date du jour : ${today} | Article : "${themeTitle}"
+- Langue : ${langMeta.instructionName} | Date du jour : ${today} | Article : "${themeTitle}"
+- ${buildLanguageEnforcementDirective(lang)}
 - Préférences utilisateur : ${userPreferences || 'Précis, factuel, fidèle aux enseignements bibliques et détaillé.'}
 - RÈGLES STRICTES : Markdown GFM uniquement (ZÉRO balise HTML), zéro métadiscours introductif, aucune hallucination.`;
 
@@ -974,7 +983,8 @@ export function buildDiscoursePrompt({
   diagnostic = 'Diagnostic : [Discours]',
   songbookCatalog = [],
 }) {
-  const siteCfg = getSiteConfig(lang);
+  const langMeta = getLanguageMetaServer(lang);
+  const siteCfg = getSiteConfig(langMeta.jwLang);
   const urlList = scrapedBundle?.urls?.length > 0 ? scrapedBundle.urls : [siteCfg.wolHome];
 
   const contextBlocks = [];
@@ -1026,6 +1036,8 @@ export function buildDiscoursePrompt({
   return `Tu es un orateur chrétien expérimenté (Témoin de Jéhovah) qui prépare un discours biblique fidèle, clair, chaleureux et prêt à être prononcé.
 
 PARAMÈTRES DU DISCOURS :
+- Langue obligatoire : ${langMeta.instructionName}
+- ${buildLanguageEnforcementDirective(lang)}
 - Type de discours : ${discoursType || 'normal'}
 - Thème exact : "${themeTitle}"
 - Durée prévue : ${time || 'standard'} (adapte fidèlement la longueur et le minutage à cette durée)

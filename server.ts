@@ -16,6 +16,8 @@ import searchContentHandler from './api/search-content.js';
 import generateContentHandler from './api/generate-content.js';
 import getColorHandler from './api/get-color.js';
 import formatExportHandler from './api/format-export.js';
+import translateUiHandler from './api/translate-ui.js';
+import translateContentHandler from './api/translate-content.js';
 
 // Vercel Packages Integration (as requested)
 import { put } from '@vercel/blob';
@@ -61,6 +63,8 @@ async function startServer() {
   app.post('/api/generate-content', wrapApiRoute(generateContentHandler));
   app.post('/api/get-color', wrapApiRoute(getColorHandler));
   app.post('/api/format-export', wrapApiRoute(formatExportHandler));
+  app.post('/api/translate-ui', wrapApiRoute(translateUiHandler));
+  app.post('/api/translate-content', wrapApiRoute(translateContentHandler));
 
   // Dummy endpoint to demonstrate Vercel packages integration
   app.get('/api/vercel-status', async (req, res) => {

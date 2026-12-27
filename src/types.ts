@@ -59,11 +59,15 @@ export interface Preference {
   text: string;
 }
 
+import type { AppLanguage } from './i18n/languages';
+
+export type { AppLanguage };
+
 export interface AppSettings {
   bgColor: string;
   btnColor: string;
   autoSave: boolean;
   modelName: string;
   answerPreferences: Preference[];
-  language: 'fr' | 'en' | 'es'; 
+  language: AppLanguage;
 }

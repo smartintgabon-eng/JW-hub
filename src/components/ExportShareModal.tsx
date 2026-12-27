@@ -16,6 +16,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { GeneratedStudy, AppSettings } from '../types';
+import { useI18n } from '../i18n/I18nContext.tsx';
 import {
   ExportFormat,
   requestGeminiFormattedExport,
@@ -42,19 +43,6 @@ interface ExportShareModalProps {
   settings: AppSettings;
 }
 
-const FORMAT_OPTIONS: Array<{
-  id: ExportFormat;
-  label: string;
-  desc: string;
-  icon: React.ElementType;
-}> = [
-  { id: 'pdf', label: 'PDF', desc: 'Document A4 prêt à imprimer', icon: FileText },
-  { id: 'docx', label: 'DOCX', desc: 'Microsoft Word moderne', icon: FileType2 },
-  { id: 'doc', label: 'DOC', desc: 'Word compatible universel', icon: FileType2 },
-  { id: 'md', label: 'Markdown', desc: 'Texte structuré .md', icon: FileCode2 },
-  { id: 'jpg', label: 'JPG', desc: 'Image haute définition', icon: ImageIcon },
-];
-
 const ExportShareModal: React.FC<ExportShareModalProps> = ({
   isOpen,
   initialTab = 'export',
@@ -66,6 +54,7 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
   studyDate,
   settings,
 }) => {
+  const { t, language } = useI18n();
   const [activeTab, setActiveTab] = useState<'export' | 'transfer'>(initialTab);
   const [selectedFormat, setSelectedFormat] = useState<ExportFormat>('pdf');
   const [loading, setLoading] = useState(false);
@@ -89,6 +78,19 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
   const abortRef = useRef<AbortController | null>(null);
   const linkInputRef = useRef<HTMLInputElement | null>(null);
   const accentColor = settings?.btnColor || '#4a70b5';
+
+  const FORMAT_OPTIONS: Array<{
+    id: ExportFormat;
+    label: string;
+    desc: string;
+    icon: React.ElementType;
+  }> = [
+    { id: 'pdf', label: 'PDF', desc: t('exportFmtPdfDesc'), icon: FileText },
+    { id: 'docx', label: 'DOCX', desc: t('exportFmtDocxDesc'), icon: FileType2 },
+    { id: 'doc', label: 'DOC', desc: t('exportFmtDocDesc'), icon: FileType2 },
+    { id: 'md', label: 'Markdown', desc: t('exportFmtMdDesc'), icon: FileCode2 },
+    { id: 'jpg', label: 'JPG', desc: t('exportFmtJpgDesc'), icon: ImageIcon },
+  ];
 
   useEffect(() => {
     if (isOpen) {
@@ -121,7 +123,7 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
 
   const handleGenerate = async () => {
     if (!displayContent?.trim()) {
-      setError('Cette étude ne contient aucun texte à exporter.');
+      setError(t('exportEmptyStudyError'));
       return;
     }
 
@@ -131,7 +133,7 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
 
     setLoading(true);
     setError(null);
-    setStatusMessage('Mise en forme du document (fond blanc + couleur des boutons)...');
+    setStatusMessage(t('exportStatusFormatting'));
     setGeneratedFile(null);
 
     try {
@@ -143,13 +145,13 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
         content: displayContent,
         format: selectedFormat,
         btnColor: accentColor,
-        language: settings?.language || 'fr',
+        language: language || settings?.language || 'fr',
         signal: controller.signal,
       });
 
       if (controller.signal.aborted) return;
 
-      setStatusMessage(`Génération du fichier ${selectedFormat.toUpperCase()}...`);
+      setStatusMessage(t('exportStatusBuilding', { format: selectedFormat.toUpperCase() }));
       const built = await buildExportBlob(formatted, studyTitle);
 
       if (controller.signal.aborted) return;
@@ -162,12 +164,12 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
       });
       setStatusMessage(
         formatted.usedFallback
-          ? `Fichier ${selectedFormat.toUpperCase()} prêt (mise en forme locale rapide appliquée).`
-          : `Fichier ${selectedFormat.toUpperCase()} prêt à télécharger et partager !`
+          ? t('exportStatusReadyFallback', { format: selectedFormat.toUpperCase() })
+          : t('exportStatusReady', { format: selectedFormat.toUpperCase() })
       );
     } catch (err: any) {
       if (err?.name === 'AbortError') return;
-      setError(err?.message || "Une erreur est survenue lors de la création du fichier.");
+      setError(err?.message || t('exportCreateError'));
       setStatusMessage(null);
     } finally {
       if (!controller.signal.aborted) {
@@ -189,9 +191,9 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
       studyTitle
     );
     if (result === 'downloaded') {
-      setStatusMessage('Partage direct indisponible sur ce navigateur : fichier téléchargé.');
+      setStatusMessage(t('exportShareFallback'));
     } else if (result === 'shared') {
-      setStatusMessage('Fichier partagé avec succès.');
+      setStatusMessage(t('exportShareSuccess'));
     }
   };
 
@@ -208,12 +210,12 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
     try {
       const outcome = await exportStudyPackageFile(studyWithDisplayContent);
       if (outcome === 'shared') {
-        setTransferSuccess('Paquet .jwstudy partagé vers un autre appareil.');
+        setTransferSuccess(t('transferFileShared'));
       } else if (outcome === 'downloaded') {
-        setTransferSuccess('Fichier .jwstudy téléchargé. Ouvrez-le puis importez-le sur l’autre appareil JW Study.');
+        setTransferSuccess(t('transferFileDownloaded'));
       }
     } catch (err: any) {
-      setTransferError(err?.message || 'Impossible de générer le fichier .jwstudy.');
+      setTransferError(err?.message || t('transferFileError'));
     } finally {
       setTransferBusy(false);
     }
@@ -229,18 +231,18 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
       setGeneratedLink(url);
       setGeneratedLinkIsLong(isLong);
       if (isLong) {
-        setTransferWarning('Cette étude est longue : si la messagerie tronque le lien, préférez le fichier .jwstudy.');
+        setTransferWarning(t('transferLinkLongWarning'));
       }
       const copied = await copyTextSafely(url);
       if (copied) {
         setCopiedKey('link');
-        setTransferSuccess('Lien généré et copié ! Vous pouvez aussi le copier ou le partager ci-dessous.');
+        setTransferSuccess(t('transferLinkCopied'));
         setTimeout(() => setCopiedKey(null), 2500);
       } else {
-        setTransferSuccess('Lien généré ci-dessous. Utilisez « Copier » ou « Partager ».');
+        setTransferSuccess(t('transferLinkBelow'));
       }
     } catch (err: any) {
-      setTransferError(err?.message || 'Impossible de générer le lien de transfert.');
+      setTransferError(err?.message || t('transferLinkError'));
     } finally {
       setTransferBusy(false);
     }
@@ -252,12 +254,12 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
     const copied = await copyTextSafely(generatedLink);
     if (copied) {
       setCopiedKey('link');
-      setTransferSuccess('Lien de transfert JW Study copié !');
+      setTransferSuccess(t('transferLinkCopiedOnly'));
       setTimeout(() => setCopiedKey(null), 2500);
     } else {
       linkInputRef.current?.focus();
       linkInputRef.current?.select();
-      setTransferWarning('Sélectionnez le lien ci-dessus pour le copier manuellement.');
+      setTransferWarning(t('transferLinkManualCopy'));
     }
   };
 
@@ -265,9 +267,7 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
     if (!generatedLink) return;
     setTransferError(null);
     if (generatedLinkIsLong) {
-      setTransferWarning(
-        'Ce lien est très long et risque d’être coupé par une messagerie : pour un envoi fiable, utilisez plutôt le fichier .jwstudy ci-dessus.'
-      );
+      setTransferWarning(t('transferLinkShareLongWarning'));
       await handleCopyGeneratedLink();
       return;
     }
@@ -275,10 +275,10 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
       if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
         await navigator.share({
           title: `JW Study — ${studyTitle}`,
-          text: `Ouvrez ce lien sur un autre appareil JW Study pour importer : ${studyTitle}`,
+          text: `${studyTitle}`,
           url: generatedLink,
         });
-        setTransferSuccess('Lien partagé avec succès.');
+        setTransferSuccess(t('transferLinkShared'));
         return;
       }
     } catch (err: any) {
@@ -297,16 +297,16 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
       const copied = await copyTextSafely(code);
       if (copied) {
         setCopiedKey('code');
-        setTransferSuccess('Code JWSTUDY1 copié ! Collez-le dans « Importer » sur un autre appareil.');
+        setTransferSuccess(t('transferCodeCopied'));
         setTimeout(() => setCopiedKey(null), 2500);
       } else {
-        setTransferError('Copie automatique bloquée par le navigateur. Préférez le fichier .jwstudy.');
+        setTransferError(t('transferCodeCopyBlocked'));
       }
       if (isLong) {
-        setTransferWarning('Code volumineux : le fichier .jwstudy reste recommandé pour un transfert fiable.');
+        setTransferWarning(t('transferCodeLongWarning'));
       }
     } catch (err: any) {
-      setTransferError(err?.message || 'Impossible de copier le code de transfert.');
+      setTransferError(err?.message || t('transferCodeError'));
     } finally {
       setTransferBusy(false);
     }
@@ -326,7 +326,7 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
           <button
             onClick={onClose}
             className="p-2 rounded-xl bg-white/5 hover:bg-white/15 transition-colors"
-            aria-label="Fermer"
+            aria-label={t('close')}
           >
             <X size={18} />
           </button>
@@ -342,7 +342,7 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
                 : 'bg-white/5 text-white/70 hover:bg-white/10'
             }`}
           >
-            <Sparkles size={15} /> Exporter & Partager
+            <Sparkles size={15} /> {t('exportTabTitle')}
           </button>
           <button
             onClick={() => setActiveTab('transfer')}
@@ -352,7 +352,7 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
                 : 'bg-white/5 text-white/70 hover:bg-white/10'
             }`}
           >
-            <Send size={15} /> Vers un autre JW Study
+            <Send size={15} /> {t('transferTabTitle')}
           </button>
         </div>
 
@@ -360,7 +360,6 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
         <div className="p-6 overflow-y-auto space-y-5">
           {activeTab === 'export' ? (
             <>
-              {/* Theme preview pill */}
               <div className="flex items-center justify-between p-3.5 rounded-2xl border border-white/10 bg-white/[0.03]">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-xl bg-white border border-black/10 flex items-center justify-center shadow-inner">
@@ -370,15 +369,14 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
                     />
                   </div>
                   <div>
-                    <div className="text-xs font-bold">Style de mise en page</div>
+                    <div className="text-xs font-bold">{t('exportStyleTitle')}</div>
                     <div className="text-[11px] opacity-60">
-                      Fond blanc (#FFFFFF) • Accent {accentColor.toUpperCase()}
+                      {t('exportStyleSubtitle', { color: accentColor.toUpperCase() })}
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* Format choices */}
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                 {FORMAT_OPTIONS.map((opt) => {
                   const Icon = opt.icon;
@@ -407,7 +405,6 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
                 })}
               </div>
 
-              {/* Generate action */}
               <button
                 onClick={handleGenerate}
                 disabled={loading}
@@ -416,12 +413,12 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
                 {loading ? (
                   <>
                     <Loader2 size={16} className="animate-spin" />
-                    Préparation en cours...
+                    {t('exportPreparing')}
                   </>
                 ) : (
                   <>
                     <Sparkles size={16} />
-                    Générer {selectedFormat.toUpperCase()}
+                    {t('exportGenerateBtn', { format: selectedFormat.toUpperCase() })}
                   </>
                 )}
               </button>
@@ -444,7 +441,7 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="font-bold truncate">{generatedFile.filename}</span>
                     <span className="opacity-60 shrink-0">
-                      {Math.max(1, Math.round(generatedFile.blob.size / 1024))} Ko
+                      {Math.max(1, Math.round(generatedFile.blob.size / 1024))} KB
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2.5">
@@ -452,13 +449,13 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
                       onClick={handleDownload}
                       className="py-3 px-4 rounded-xl bg-white text-zinc-900 font-black text-xs uppercase flex items-center justify-center gap-2 hover:bg-zinc-200 transition-colors"
                     >
-                      <Download size={15} /> Télécharger
+                      <Download size={15} /> {t('exportDownloadBtn')}
                     </button>
                     <button
                       onClick={handleShare}
                       className="py-3 px-4 rounded-xl bg-[var(--btn-color)] text-[var(--btn-text)] font-black text-xs uppercase flex items-center justify-center gap-2 hover:opacity-90 transition-opacity"
                     >
-                      <Share2 size={15} /> Partager
+                      <Share2 size={15} /> {t('exportShareBtn')}
                     </button>
                   </div>
                 </div>
@@ -467,8 +464,7 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
           ) : (
             <div className="space-y-4">
               <div className="text-xs text-white/75 leading-relaxed">
-                Envoyez cette étude directement vers une autre application <strong>JW Study</strong> sur
-                un autre téléphone, tablette ou ordinateur — aucune connexion ni compte requis.
+                {t('transferIntro')}
               </div>
 
               <button
@@ -480,10 +476,8 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
                   <Send size={18} />
                 </div>
                 <div className="flex-1 min-w-0">
-                  <div className="text-xs font-black uppercase">Partager / Télécharger le fichier .jwstudy</div>
-                  <div className="text-[11px] opacity-70">
-                    Idéal pour WhatsApp, e-mail, AirDrop ou clé USB (sans limite de taille)
-                  </div>
+                  <div className="text-xs font-black uppercase">{t('transferFileBtn')}</div>
+                  <div className="text-[11px] opacity-70">{t('transferFileDesc')}</div>
                 </div>
               </button>
 
@@ -502,11 +496,9 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="text-xs font-black uppercase">
-                      {generatedLink ? 'Lien d’import direct prêt' : 'Générer le lien d’import direct'}
+                      {generatedLink ? t('transferLinkReady') : t('transferLinkGenerate')}
                     </div>
-                    <div className="text-[11px] opacity-70">
-                      Ouvrir le lien sur l’autre appareil ajoute l’étude automatiquement
-                    </div>
+                    <div className="text-[11px] opacity-70">{t('transferLinkDesc')}</div>
                   </div>
                 </button>
 
@@ -519,7 +511,7 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
                       value={generatedLink}
                       onFocus={(e) => e.currentTarget.select()}
                       onClick={(e) => e.currentTarget.select()}
-                      aria-label="Lien de transfert JW Study"
+                      aria-label={t('transferLinkReady')}
                       className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-[11px] text-white/90 font-mono focus:outline-none focus:border-[var(--btn-color)]"
                     />
                     <div className="grid grid-cols-2 gap-2">
@@ -530,11 +522,11 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
                       >
                         {copiedKey === 'link' ? (
                           <>
-                            <Check size={14} className="text-emerald-600" /> Copié
+                            <Check size={14} className="text-emerald-600" /> {t('transferCopiedBtn')}
                           </>
                         ) : (
                           <>
-                            <Copy size={14} /> Copier
+                            <Copy size={14} /> {t('transferCopyBtn')}
                           </>
                         )}
                       </button>
@@ -543,12 +535,12 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
                         onClick={handleShareGeneratedLink}
                         className="py-2.5 px-3 rounded-xl bg-[var(--btn-color)] text-[var(--btn-text)] font-black text-xs uppercase flex items-center justify-center gap-1.5 hover:opacity-90 transition-opacity"
                       >
-                        <Share2 size={14} /> Partager
+                        <Share2 size={14} /> {t('exportShareBtn')}
                       </button>
                     </div>
                     {generatedLinkIsLong && (
                       <div className="text-[10px] text-amber-200/90">
-                        Longueur : {generatedLink.length.toLocaleString('fr-FR')} caractères — privilégiez .jwstudy si tronqué.
+                        {t('transferLinkLengthNote', { count: generatedLink.length })}
                       </div>
                     )}
                   </div>
@@ -564,10 +556,8 @@ const ExportShareModal: React.FC<ExportShareModalProps> = ({
                   {copiedKey === 'code' ? <Check size={18} className="text-emerald-400" /> : <Copy size={18} />}
                 </div>
                 <div className="flex-1 min-w-0">
-                  <div className="text-xs font-black uppercase">Copier le code de transfert (JWSTUDY1)</div>
-                  <div className="text-[11px] opacity-70">
-                    À coller dans le bouton « Importer » de l’Historique sur l’autre appareil
-                  </div>
+                  <div className="text-xs font-black uppercase">{t('transferCodeBtn')}</div>
+                  <div className="text-[11px] opacity-70">{t('transferCodeDesc')}</div>
                 </div>
               </button>
 

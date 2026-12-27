@@ -4,6 +4,7 @@ import ThursdayDiscourse from './ThursdayDiscourse.tsx';
 import SundayDiscourse from './SundayDiscourse.tsx';
 import SpecialDiscourse from './SpecialDiscourse.tsx';
 import { AppSettings, GeneratedStudy } from '../types';
+import { useI18n } from '../i18n/I18nContext.tsx';
 import { Mic, Calendar, Sun, Star, ChevronLeft } from 'lucide-react';
 
 interface DiscourseProps {
@@ -20,6 +21,7 @@ enum DiscourseType {
 }
 
 const Discourse: React.FC<DiscourseProps> = ({ settings, setGlobalLoadingMessage, onGenerated }) => {
+  const { t } = useI18n();
   const [selectedType, setSelectedType] = useState<DiscourseType | null>(null);
 
   const renderDiscourseContent = () => {
@@ -42,8 +44,8 @@ const Discourse: React.FC<DiscourseProps> = ({ settings, setGlobalLoadingMessage
               <div className="w-16 h-16 rounded-full bg-[var(--btn-color)]/20 flex items-center justify-center mb-6 group-hover:scale-110 transition-transform">
                 <Mic size={32} className="text-[var(--btn-color)]" />
               </div>
-              <h3 className="text-xl font-black uppercase tracking-wider mb-2">Discours Normal</h3>
-              <p className="text-sm opacity-60">Préparation standard pour un discours de l&apos;assemblée.</p>
+              <h3 className="text-xl font-black uppercase tracking-wider mb-2">{t('discNormalTitle')}</h3>
+              <p className="text-sm opacity-60">{t('discNormalDesc')}</p>
             </button>
             <button
               onClick={() => setSelectedType(DiscourseType.THURSDAY)}
@@ -52,8 +54,8 @@ const Discourse: React.FC<DiscourseProps> = ({ settings, setGlobalLoadingMessage
               <div className="w-16 h-16 rounded-full bg-[var(--btn-color)]/20 flex items-center justify-center mb-6 group-hover:scale-110 transition-transform">
                 <Calendar size={32} className="text-[var(--btn-color)]" />
               </div>
-              <h3 className="text-xl font-black uppercase tracking-wider mb-2">Discours de Semaine</h3>
-              <p className="text-sm opacity-60">Pour les réunions de semaine (Cahier Vie et Ministère).</p>
+              <h3 className="text-xl font-black uppercase tracking-wider mb-2">{t('discThursdayTitle')}</h3>
+              <p className="text-sm opacity-60">{t('discThursdayDesc')}</p>
             </button>
             <button
               onClick={() => setSelectedType(DiscourseType.SUNDAY)}
@@ -62,8 +64,8 @@ const Discourse: React.FC<DiscourseProps> = ({ settings, setGlobalLoadingMessage
               <div className="w-16 h-16 rounded-full bg-[var(--btn-color)]/20 flex items-center justify-center mb-6 group-hover:scale-110 transition-transform">
                 <Sun size={32} className="text-[var(--btn-color)]" />
               </div>
-              <h3 className="text-xl font-black uppercase tracking-wider mb-2">Discours de Week-end</h3>
-              <p className="text-sm opacity-60">Préparation spécifique pour les discours publics du week-end.</p>
+              <h3 className="text-xl font-black uppercase tracking-wider mb-2">{t('discSundayTitle')}</h3>
+              <p className="text-sm opacity-60">{t('discSundayDesc')}</p>
             </button>
             <button
               onClick={() => setSelectedType(DiscourseType.SPECIAL)}
@@ -72,8 +74,8 @@ const Discourse: React.FC<DiscourseProps> = ({ settings, setGlobalLoadingMessage
               <div className="w-16 h-16 rounded-full bg-[var(--btn-color)]/20 flex items-center justify-center mb-6 group-hover:scale-110 transition-transform">
                 <Star size={32} className="text-[var(--btn-color)]" />
               </div>
-              <h3 className="text-xl font-black uppercase tracking-wider mb-2">Discours Spécial</h3>
-              <p className="text-sm opacity-60">Pour les événements spéciaux, assemblées ou commémorations.</p>
+              <h3 className="text-xl font-black uppercase tracking-wider mb-2">{t('discSpecialTitle')}</h3>
+              <p className="text-sm opacity-60">{t('discSpecialDesc')}</p>
             </button>
           </div>
         );
@@ -85,20 +87,20 @@ const Discourse: React.FC<DiscourseProps> = ({ settings, setGlobalLoadingMessage
       <div className="flex items-center justify-between mb-8">
         <h2 className="text-3xl font-black uppercase tracking-tighter flex items-center gap-3">
           <Mic className="text-[var(--btn-color)]" size={36} />
-          Préparation de Discours
+          {t('discTitle')}
         </h2>
       </div>
       
       {!selectedType ? (
         <p className="text-lg opacity-70 mb-8 max-w-2xl">
-          Sélectionnez le type de discours que vous devez préparer. L&apos;assistant vous guidera à travers une structure adaptée à vos besoins.
+          {t('discIntro')}
         </p>
       ) : (
         <button
           onClick={() => setSelectedType(null)}
           className="mb-8 px-6 py-3 bg-white/5 border border-white/10 text-[var(--text-color)] rounded-xl hover:bg-white/10 transition-all flex items-center gap-2 font-bold uppercase text-sm tracking-wider"
         >
-          <ChevronLeft size={18} /> Retour aux types de discours
+          <ChevronLeft size={18} /> {t('discBackToTypes')}
         </button>
       )}
       

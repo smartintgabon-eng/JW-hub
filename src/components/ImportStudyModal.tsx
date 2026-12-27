@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { X, Upload, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { GeneratedStudy } from '../types';
 import { decodeStudyTransfer, importStudyIntoHistory } from '../utils/transferUtils';
+import { useI18n } from '../i18n/I18nContext.tsx';
 
 interface ImportStudyModalProps {
   isOpen: boolean;
@@ -10,6 +11,7 @@ interface ImportStudyModalProps {
 }
 
 const ImportStudyModal: React.FC<ImportStudyModalProps> = ({ isOpen, onClose, onImported }) => {
+  const { t } = useI18n();
   const [rawInput, setRawInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -25,14 +27,14 @@ const ImportStudyModal: React.FC<ImportStudyModalProps> = ({ isOpen, onClose, on
     try {
       const decoded = await decodeStudyTransfer(payload);
       const saved = importStudyIntoHistory(decoded);
-      setSuccess(`« ${saved.title} » a été ajoutée à votre historique.`);
+      setSuccess(t('importAddedSuccess', { title: saved.title }));
       setRawInput('');
       setTimeout(() => {
         onImported(saved);
         onClose();
       }, 650);
     } catch (err: any) {
-      setError(err?.message || "Impossible d'importer ces données.");
+      setError(err?.message || t('importFailed'));
     } finally {
       setLoading(false);
     }
@@ -45,7 +47,7 @@ const ImportStudyModal: React.FC<ImportStudyModalProps> = ({ isOpen, onClose, on
       const text = await file.text();
       await processPayload(text);
     } catch (err: any) {
-      setError(err?.message || 'Lecture du fichier impossible.');
+      setError(err?.message || t('importFileReadFailed'));
     } finally {
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
@@ -57,11 +59,11 @@ const ImportStudyModal: React.FC<ImportStudyModalProps> = ({ isOpen, onClose, on
     <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-in fade-in duration-200">
       <div className="bg-[#141417] text-white border border-white/10 rounded-3xl shadow-2xl max-w-lg w-full overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/10 bg-white/[0.03]">
-          <h3 className="text-base font-black uppercase tracking-wider">Importer depuis JW Study</h3>
+          <h3 className="text-base font-black uppercase tracking-wider">{t('importModalTitle')}</h3>
           <button
             onClick={onClose}
             className="p-2 rounded-xl bg-white/5 hover:bg-white/15 transition-colors"
-            aria-label="Fermer"
+            aria-label={t('close')}
           >
             <X size={18} />
           </button>
@@ -83,21 +85,21 @@ const ImportStudyModal: React.FC<ImportStudyModalProps> = ({ isOpen, onClose, on
             >
               <Upload size={26} className="text-[var(--btn-color)]" />
               <span className="text-xs font-black uppercase tracking-wider">
-                Choisir un fichier .jwstudy
+                {t('importChooseFile')}
               </span>
-              <span className="text-[11px] opacity-60">Reçu depuis un autre téléphone ou ordinateur</span>
+              <span className="text-[11px] opacity-60">{t('importChooseFileDesc')}</span>
             </button>
           </div>
 
           <div className="relative flex items-center">
             <div className="flex-grow border-t border-white/10" />
-            <span className="mx-3 text-[10px] font-bold uppercase tracking-widest opacity-50">OU</span>
+            <span className="mx-3 text-[10px] font-bold uppercase tracking-widest opacity-50">{t('or')}</span>
             <div className="flex-grow border-t border-white/10" />
           </div>
 
           <div className="space-y-2.5">
             <label className="text-xs font-bold block opacity-80">
-              Coller un lien d’import ou un code JWSTUDY1:
+              {t('importPasteLabel')}
             </label>
             <textarea
               value={rawInput}
@@ -114,10 +116,10 @@ const ImportStudyModal: React.FC<ImportStudyModalProps> = ({ isOpen, onClose, on
               {loading ? (
                 <>
                   <Loader2 size={15} className="animate-spin" />
-                  Importation...
+                  {t('importBusy')}
                 </>
               ) : (
-                'Importer cette étude'
+                t('importSubmitBtn')
               )}
             </button>
           </div>

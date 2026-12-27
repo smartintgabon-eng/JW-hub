@@ -9,6 +9,7 @@ import {
   saveCustomColor,
   ColorResultItem,
 } from '../utils/colorSearch';
+import { useI18n } from '../i18n/I18nContext.tsx';
 
 interface ColorSearchFieldProps {
   label: string;
@@ -26,6 +27,7 @@ const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
   onChange,
   placeholder = 'Nom (bleu azur, azul, cornflowerblue), #HEX, rgb() ou hsl()',
 }) => {
+  const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [isOpen, setIsOpen] = useState(false);
   const [loadingRemote, setLoadingRemote] = useState(false);
@@ -131,20 +133,14 @@ const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
           }
         }
       } else {
-        setRemoteError(
-          'Aucune nuance exacte trouvée. Essayez un nom général (ex. bleu, vert, rouge) ou un code #HEX.'
-        );
+        setRemoteError(t('colorNotFound'));
       }
     } catch (err: any) {
       if (requestIdRef.current !== myRequestId) return;
       if (timedOut) {
-        setRemoteError(
-          'Recherche trop longue (4 s dépassées). Cliquez sur « Réessayer » ou choisissez une nuance proche.'
-        );
+        setRemoteError(t('colorTimeout'));
       } else if (err?.name !== 'AbortError') {
-        setRemoteError(
-          'Recherche momentanément indisponible. Réessayez ou utilisez un code #HEX.'
-        );
+        setRemoteError(t('colorUnavailable'));
       }
     } finally {
       if (timeoutRef.current) {
@@ -156,7 +152,7 @@ const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
         setLoadingRemote(false);
       }
     }
-  }, [cancelPendingRequest, onChange]);
+  }, [cancelPendingRequest, onChange, t]);
 
   // Auto-trigger fast lookup after 300ms pause when a 2+ word precise color name is missing locally
   useEffect(() => {
@@ -302,7 +298,7 @@ const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
                   setOnlineResult(null);
                   setRemoteError(null);
                 }}
-                aria-label="Effacer la recherche"
+                aria-label={t('colorClearSearch')}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg hover:bg-white/10 opacity-60 hover:opacity-100 transition-all"
               >
                 <X size={14} />
@@ -313,7 +309,7 @@ const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
 
         {/* Interactive color swatch + native color picker */}
         <label
-          title={`Choisir librement (${currentMeta.hex})`}
+          title={t('colorFreePickTitle', { hex: currentMeta.hex })}
           className="relative w-12 h-12 rounded-xl border border-white/20 shadow-inner cursor-pointer shrink-0 overflow-hidden hover:scale-105 transition-transform"
           style={{ backgroundColor: safePickerValue }}
         >
@@ -325,7 +321,7 @@ const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
               if (hex) onChange(hex);
             }}
             className="sr-only"
-            aria-label={`Sélecteur direct pour ${label}`}
+            aria-label={t('colorDirectPickerLabel', { label })}
           />
         </label>
       </div>
@@ -348,9 +344,9 @@ const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
                 }`}
               >
                 {loadingRemote
-                  ? `Recherche rapide de « ${query.trim()} »…`
+                  ? t('colorSearchingFast', { query: query.trim() })
                   : onlineResult
-                    ? `Nuance précise trouvée et mémorisée en tête :`
+                    ? t('colorFoundMemorized')
                     : searchResponse.prompt}
               </p>
             </div>
@@ -362,7 +358,7 @@ const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
               }}
               className="text-[10px] uppercase font-bold opacity-50 hover:opacity-100 px-2 py-1 rounded-md hover:bg-white/10 transition-all shrink-0"
             >
-              Fermer
+              {t('close')}
             </button>
           </div>
 
@@ -375,7 +371,7 @@ const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
                 disabled={loadingRemote}
                 className="shrink-0 px-2.5 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 font-bold text-[11px] flex items-center gap-1 transition-all"
               >
-                <RotateCw size={11} /> Réessayer
+                <RotateCw size={11} /> {t('retry')}
               </button>
             </div>
           )}
@@ -408,7 +404,7 @@ const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
                       )}
                       {item.isCustom && !isSelected && (
                         <span className="absolute top-1 right-1 px-1 py-0.5 rounded bg-black/65 text-[8px] font-bold text-white flex items-center gap-0.5">
-                          <Globe size={8} /> Mémorisée
+                          <Globe size={8} /> {t('colorMemorizedBadge')}
                         </span>
                       )}
                     </div>
@@ -429,17 +425,14 @@ const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
             !loadingRemote &&
             !remoteError && (
               <div className="space-y-2.5 text-xs">
-                <p className="opacity-65">
-                  Essayez un nom général (<em>bleu, vert, rouge, gris, beige, azul, green…</em>), un
-                  code HTML (<em>cornflowerblue, teal</em>) ou un code (<em>#2563EB, rgb(37,99,235)</em>).
-                </p>
+                <p className="opacity-65">{t('colorTryHelpPrefix')}</p>
                 {query.trim().length >= 3 && (
                   <button
                     type="button"
                     onClick={() => performOnlineLookup(query, false)}
                     className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 font-bold text-xs transition-all flex items-center gap-2"
                   >
-                    <Globe size={14} /> Rechercher cette nuance
+                    <Globe size={14} /> {t('colorSearchShadeBtn')}
                   </button>
                 )}
               </div>

@@ -7,6 +7,11 @@ import {
   buildModelConfig,
   withRetryAndFallback,
 } from './_lib/geminiClient.js';
+import {
+  normalizeLanguageCode,
+  getLanguageMetaServer,
+  buildLanguageEnforcementDirective,
+} from './_lib/languages.js';
 
 const HEX_COLOR_RE = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
 
@@ -464,7 +469,9 @@ export default async function handler(req, res) {
     content = String(body.content || '').trim();
     format = String(body.format || 'pdf').trim().toLowerCase();
     btnColor = normalizeHexColor(body.btnColor, '#4a70b5');
-    const language = ['fr', 'en', 'es'].includes(body.language) ? body.language : 'fr';
+    const language = normalizeLanguageCode(body.language || 'fr');
+    const langMeta = getLanguageMetaServer(language);
+    const langDirective = buildLanguageEnforcementDirective(language);
 
     if (!content) {
       return res.status(400).json({ error: true, message: 'Contenu vide à exporter.' });
@@ -479,7 +486,8 @@ export default async function handler(req, res) {
 Reformate proprement le document ci-dessous pour l'export en fichier Markdown prêt à lire et partager.
 
 CONSIGNES STRICTES :
-- Langue : ${language}
+- Langue : ${langMeta.instructionName}
+${langDirective}
 - Thème / Couleur d'accent de l'application (indiquée en commentaire d'en-tête uniquement) : ${btnColor} (fond blanc).
 - CONSERVE 100 % du texte, des versets, des cantiques, des citations exactes, des tableaux, des images (\`![alt](url)\`) et des liens (\`[titre](url)\`) à leur emplacement exact — ne supprime JAMAIS aucune section ni aucun média !
 - Améliore uniquement la lisibilité Markdown (espacement, hiérarchie H1/H2/H3, encadrés \`>\`, tableaux propres).
@@ -551,7 +559,8 @@ PALETTE & DESIGN OBLIGATOIRES :
   - les en-têtes de tableaux \`<th>\` (\`background:${btnColor};color:#ffffff\`)
   - les liens \`<a>\`
 - Utilise UNIQUEMENT des **styles CSS inline** (\`style="..."\`) compatibles PDF/DOC/DOCX/JPG (aucune classe Tailwind, aucun \`<style>\`, aucun \`<script>\`, aucun \`<html>\`/\`<body>\`).
-- Langue : ${language}.
+- Langue : ${langMeta.instructionName}.
+${langDirective}
 
 RÈGLE ABSOLUE DE FIDÉLITÉ :
 - **CONSERVE 100 % du contenu original** (chaque question, chaque réponse, chaque extrait « ... », chaque verset, chaque cantique d'ouverture/fin avec son lien et sa formule, chaque image \`<img src="..." alt="..." />\`, chaque lien vidéo/article, chaque tableau et les Sources).

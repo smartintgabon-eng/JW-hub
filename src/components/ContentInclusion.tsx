@@ -1,5 +1,6 @@
 import React from 'react';
 import { Plus, X, Link as LinkIcon } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext.tsx';
 
 export interface ContentOptions {
   includeArticles: boolean;
@@ -16,6 +17,7 @@ interface Props {
 }
 
 const ContentInclusion: React.FC<Props> = ({ options, onChange }) => {
+  const { t } = useI18n();
   const [newLink, setNewLink] = React.useState('');
 
   const toggleOption = (key: keyof Omit<ContentOptions, 'articleLinks'>) => {
@@ -38,17 +40,17 @@ const ContentInclusion: React.FC<Props> = ({ options, onChange }) => {
   return (
     <div className="mb-8 p-6 bg-black/20 border border-white/5 rounded-2xl space-y-6">
       <div>
-        <label className="text-[10px] font-black uppercase opacity-40 tracking-widest mb-4 block">Inclure du contenu (Optionnel)</label>
+        <label className="text-[10px] font-black uppercase opacity-40 tracking-widest mb-4 block">{t('includeContentOptional')}</label>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           {[
-            { id: 'includeArticles', label: 'Articles' },
-            { id: 'includeImages', label: 'Images' },
-            { id: 'includeVideos', label: 'Vidéos' },
-            { id: 'includeVerses', label: 'Versets' },
+            { id: 'includeArticles', label: t('articles') },
+            { id: 'includeImages', label: t('images') },
+            { id: 'includeVideos', label: t('videos') },
+            { id: 'includeVerses', label: t('verses') },
           ].map((opt) => (
             <div 
               key={opt.id}
-              onClick={() => toggleOption(opt.id as any)}
+              onClick={() => toggleOption(opt.id as keyof Omit<ContentOptions, 'articleLinks'>)}
               className={`flex items-center gap-2 p-3 rounded-xl border cursor-pointer transition-all ${options[opt.id as keyof ContentOptions] ? 'bg-[var(--btn-color)]/20 border-[var(--btn-color)] text-[var(--btn-color)]' : 'bg-black/40 border-white/10 hover:border-white/30'}`}
             >
               <div className={`w-4 h-4 rounded-sm flex items-center justify-center border ${options[opt.id as keyof ContentOptions] ? 'bg-[var(--btn-color)] border-[var(--btn-color)]' : 'border-white/30'}`}>
@@ -61,7 +63,7 @@ const ContentInclusion: React.FC<Props> = ({ options, onChange }) => {
       </div>
 
       <div className="space-y-3">
-        <label className="text-[10px] font-black uppercase opacity-40 tracking-widest block">Liens d&apos;articles à utiliser (Optionnel)</label>
+        <label className="text-[10px] font-black uppercase opacity-40 tracking-widest block">{t('articleLinksOptional')}</label>
         
         <div className="flex gap-2">
           <div className="relative flex-1">
@@ -79,6 +81,7 @@ const ContentInclusion: React.FC<Props> = ({ options, onChange }) => {
             onClick={addLink}
             disabled={!newLink.trim().startsWith('http')}
             className="p-3 bg-white/10 hover:bg-white/20 disabled:opacity-30 rounded-xl transition-all"
+            aria-label={t('add')}
           >
             <Plus size={20} />
           </button>
