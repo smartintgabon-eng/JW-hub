@@ -1,65 +1,15 @@
 import React, { useState, useEffect } from 'react';
-import { Palette, Check, Trash2, RotateCcw, ListFilter, Globe, Smartphone, Loader2 } from 'lucide-react';
+import { Palette, Check, Trash2, RotateCcw, ListFilter, Globe, Smartphone } from 'lucide-react';
 import { saveSettings, clearHistoryOnly, totalReset } from '../utils/storage.ts';
 import { AppSettings, AppView } from '../types.ts';
+import ColorSearchField from './ColorSearchField.tsx';
 
 const Settings = ({ settings, setSettings, deferredPrompt, handleInstallClick, setView }: { settings: AppSettings, setSettings: any, deferredPrompt: any, handleInstallClick: () => void, setView: (view: AppView) => void }) => {
   const [draft, setDraft] = useState<AppSettings>(() => settings || { language: 'fr', btnColor: '#4a70b5', bgColor: '#09090b', answerPreferences: [] });
-  const [btnQuery, setBtnQuery] = useState('');
-  const [bgQuery, setBgQuery] = useState('');
-  const [btnColorDescription, setBtnColorDescription] = useState<string | null>(null);
-  const [bgColorDescription, setBgColorDescription] = useState<string | null>(null);
-  const [isGuessingBtn, setIsGuessingBtn] = useState(false);
-  const [isGuessingBg, setIsGuessingBg] = useState(false);
 
   useEffect(() => {
     setDraft(settings);
   }, [settings]);
-
-  const isHexCode = (str: string) => /^#([0-9A-F]{3}){1,2}$/i.test(str);
-
-  const getColorHex = async (colorName: string) => {
-    try {
-      const res = await fetch('/api/get-color', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ colorName })
-      });
-      if (!res.ok) return null;
-      const raw = await res.text();
-      if (raw.trim().toLowerCase().startsWith('<')) return null;
-      const data = JSON.parse(raw);
-      return data?.hex || null;
-    } catch (e) {
-      console.error(e);
-    }
-    return null;
-  };
-
-  const handleGuessColor = React.useCallback(async (colorInput: string, type: 'btn' | 'bg') => {
-    if (!colorInput || colorInput.length < 2) {
-      return;
-    }
-
-    if (isHexCode(colorInput)) {
-      if (type === 'btn') {
-        setDraft(prev => ({ ...prev, btnColor: colorInput }));
-      } else {
-        setDraft(prev => ({ ...prev, bgColor: colorInput }));
-      }
-      return;
-    }
-
-    // Fallback to server color lookup
-    const hex = await getColorHex(colorInput);
-    if (hex) {
-      if (type === 'btn') {
-        setDraft(prev => ({ ...prev, btnColor: hex }));
-      } else {
-        setDraft(prev => ({ ...prev, bgColor: hex }));
-      }
-    }
-  }, []);
 
   const saveVisuals = () => {
     setSettings(draft);
@@ -74,36 +24,6 @@ const Settings = ({ settings, setSettings, deferredPrompt, handleInstallClick, s
     saveSettings(draft);
     alert("Préférences sauvegardées !");
   };
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      if (btnQuery && btnQuery.length > 2) {
-        if (isHexCode(btnQuery)) {
-          setDraft(prev => ({ ...prev, btnColor: btnQuery }));
-          setBtnColorDescription(null);
-        } else {
-          setIsGuessingBtn(true);
-          handleGuessColor(btnQuery, 'btn').finally(() => setIsGuessingBtn(false));
-        }
-      }
-    }, 1500);
-    return () => clearTimeout(timer);
-  }, [btnQuery, handleGuessColor]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      if (bgQuery && bgQuery.length > 2) {
-        if (isHexCode(bgQuery)) {
-          setDraft(prev => ({ ...prev, bgColor: bgQuery }));
-          setBgColorDescription(null);
-        } else {
-          setIsGuessingBg(true);
-          handleGuessColor(bgQuery, 'bg').finally(() => setIsGuessingBg(false));
-        }
-      }
-    }, 1500);
-    return () => clearTimeout(timer);
-  }, [bgQuery, handleGuessColor]);
 
   return (
     <div className="max-w-2xl mx-auto p-4 space-y-8">
@@ -121,48 +41,20 @@ const Settings = ({ settings, setSettings, deferredPrompt, handleInstallClick, s
         </div>
 
         {/* Boutons (Point 1) */}
-        <div className="relative">
-          <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest mb-2 block">Couleur des boutons</label>
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1">
-              <input 
-                value={btnQuery} 
-                onChange={(e) => {setBtnQuery(e.target.value); setBtnColorDescription(null);}} 
-                placeholder="Décrivez une couleur ou entrez un hex (ex: 'bleu océan' ou #123456)" 
-                className="w-full bg-black/20 p-4 rounded-xl outline-none border border-white/5 focus:border-[var(--btn-color)] transition-all"
-              />
-              {isGuessingBtn && <Loader2 size={16} className="absolute right-4 top-1/2 -translate-y-1/2 animate-spin opacity-50" />}
-            </div>
-            <div className="w-12 h-12 rounded-xl border border-white/10 shadow-inner" style={{ backgroundColor: draft.btnColor }}></div>
-          </div>
-          {btnColorDescription && (
-            <div className="mt-3 p-4 bg-white/5 rounded-2xl border border-white/5 animate-in slide-in-from-top-2 duration-300">
-              <p className="text-xs leading-relaxed italic opacity-80">{btnColorDescription}</p>
-            </div>
-          )}
-        </div>
+        <ColorSearchField
+          label="Couleur des boutons"
+          value={draft.btnColor}
+          onChange={(hex) => setDraft(prev => ({ ...prev, btnColor: hex }))}
+          placeholder="Ex: bleu, azul, cornflowerblue, #2563EB, rgb(37,99,235)"
+        />
 
         {/* Fond (Point 2) */}
-        <div className="relative">
-          <label className="text-[10px] font-black uppercase opacity-40 ml-2 tracking-widest mb-2 block">Couleur de fond</label>
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1">
-              <input 
-                value={bgQuery} 
-                onChange={(e) => {setBgQuery(e.target.value); setBgColorDescription(null);}} 
-                placeholder="Décrivez une couleur ou entrez un hex (ex: 'vert forêt' ou #654321)" 
-                className="w-full bg-black/20 p-4 rounded-xl outline-none border border-white/5 focus:border-[var(--btn-color)] transition-all"
-              />
-              {isGuessingBg && <Loader2 size={16} className="absolute right-4 top-1/2 -translate-y-1/2 animate-spin opacity-50" />}
-            </div>
-            <div className="w-12 h-12 rounded-xl border border-white/10 shadow-inner" style={{ backgroundColor: draft.bgColor }}></div>
-          </div>
-          {bgColorDescription && (
-            <div className="mt-3 p-4 bg-white/5 rounded-2xl border border-white/5 animate-in slide-in-from-top-2 duration-300">
-              <p className="text-xs leading-relaxed italic opacity-80">{bgColorDescription}</p>
-            </div>
-          )}
-        </div>
+        <ColorSearchField
+          label="Couleur de fond"
+          value={draft.bgColor}
+          onChange={(hex) => setDraft(prev => ({ ...prev, bgColor: hex }))}
+          placeholder="Ex: noir, blanc, beige, darkslategray, #09090B"
+        />
 
         <button onClick={saveVisuals} className="w-full py-4 bg-white/10 hover:bg-white/20 rounded-xl font-bold uppercase text-xs transition-all">Sauvegarder le style</button>
       </section>
