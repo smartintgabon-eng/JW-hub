@@ -223,6 +223,14 @@ const CSS_HTML_COLORS: RawColorTuple[] = [
 // Extended curated French / English / Spanish palette (design, nature, dark reading themes, JW-friendly accents)
 const EXTENDED_COLORS: RawColorTuple[] = [
   // Bleus
+  ['#007FFF', 'Bleu azur', 'Azure Blue', 'Azul azur', 'bleu', undefined, ['azur', 'bleu azur vif'], ['vif', 'froid']],
+  ['#120A8F', 'Bleu outremer', 'Ultramarine', 'Azul ultramar', 'bleu', undefined, ['outremer', 'bleu intense'], ['fonce', 'froid']],
+  ['#007BA7', 'Bleu céruléen', 'Cerulean Blue', 'Azul cerúleo', 'bleu', undefined, ['ceruleen', 'bleu ciel soutenu'], ['froid']],
+  ['#ACE1AF', 'Vert céladon', 'Celadon Green', 'Verde celadón', 'vert', undefined, ['celadon', 'vert doux gris'], ['clair', 'pastel', 'froid']],
+  ['#93C572', 'Vert pistache', 'Pistachio Green', 'Verde pistacho', 'vert', undefined, ['pistache', 'vert tendre'], ['clair', 'chaud']],
+  ['#C60800', 'Rouge ponceau', 'Poppy Scarlet', 'Rojo amapola intenso', 'rouge', undefined, ['ponceau', 'écarlate'], ['vif', 'chaud']],
+  ['#B8B4AC', 'Gris tourterelle', 'Dove Gray', 'Gris tórtola', 'gris', undefined, ['tourterelle', 'gris doux chaud'], ['clair', 'neutre']],
+  ['#F2F0E6', 'Blanc albâtre', 'Alabaster White', 'Blanco alabastro', 'blanc', undefined, ['albatre', 'blanc doux chaud'], ['clair', 'neutre', 'chaud']],
   ['#E0F2FE', 'Bleu glacier', 'Ice Blue', 'Azul hielo', 'bleu', undefined, ['bleu très pâle', 'givre'], ['clair', 'pastel', 'froid']],
   ['#DBEAFE', 'Bleu layette', 'Baby Blue', 'Azul bebé', 'bleu', undefined, ['bleu nuage clair'], ['clair', 'pastel', 'froid']],
   ['#93C5FD', 'Bleu horizon', 'Horizon Blue', 'Azul horizonte', 'bleu', undefined, ['bleu pastel doux'], ['clair', 'pastel', 'froid']],

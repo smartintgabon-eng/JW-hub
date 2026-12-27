@@ -18,6 +18,7 @@ export interface ColorResultItem {
   hsl: string;
   luminance: number;
   isExactCode?: boolean;
+  isCustom?: boolean;
   closestNameFr?: string;
 }
 
@@ -27,6 +28,87 @@ export interface ColorSearchResponse {
   prompt: string;
   results: ColorResultItem[];
   exactMatch?: ColorResultItem;
+  hasExactNameMatch: boolean;
+  wordCount: number;
+  shouldLookupOnline: boolean;
+}
+
+const CUSTOM_COLORS_STORAGE_KEY = 'jw_custom_colors_v1';
+const MAX_CUSTOM_COLORS = 200;
+
+interface SavedCustomColor {
+  hex: string;
+  name: string;
+  normName: string;
+  savedAt: number;
+}
+
+export function getSavedCustomColors(): ColorResultItem[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_COLORS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const items: ColorResultItem[] = [];
+    for (const entry of parsed) {
+      const hex = normalizeHex(entry?.hex || '');
+      const name = String(entry?.name || '').trim();
+      if (!hex || !name) continue;
+      items.push({
+        id: `saved_${hex.slice(1)}_${normalizeColorText(name).replace(/\s+/g, '_')}`,
+        hex,
+        nameFr: name,
+        nameEn: name,
+        nameEs: name,
+        rgb: hexToRgbString(hex),
+        hsl: hexToHslString(hex),
+        luminance: getColorLuminance(hex),
+        isCustom: true,
+      });
+    }
+    return items;
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomColor(hexRaw: string, nameRaw: string): ColorResultItem | null {
+  const hex = normalizeHex(hexRaw);
+  const name = String(nameRaw || '').trim().slice(0, 80);
+  if (!hex || !name) return null;
+
+  const normName = normalizeColorText(name);
+  const item: ColorResultItem = {
+    id: `saved_${hex.slice(1)}_${normName.replace(/\s+/g, '_')}`,
+    hex,
+    nameFr: name,
+    nameEn: name,
+    nameEs: name,
+    rgb: hexToRgbString(hex),
+    hsl: hexToHslString(hex),
+    luminance: getColorLuminance(hex),
+    isCustom: true,
+  };
+
+  if (typeof window === 'undefined') return item;
+
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_COLORS_STORAGE_KEY);
+    const list: SavedCustomColor[] = raw ? JSON.parse(raw) : [];
+    const filtered = Array.isArray(list)
+      ? list.filter((e) => e?.normName !== normName)
+      : [];
+    const next: SavedCustomColor[] = [
+      { hex, name, normName, savedAt: Date.now() },
+      ...filtered,
+    ].slice(0, MAX_CUSTOM_COLORS);
+    window.localStorage.setItem(CUSTOM_COLORS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota or private mode restrictions
+  }
+
+  return item;
 }
 
 export function normalizeColorText(input: string): string {
@@ -340,7 +422,11 @@ function findNearestByHex(hex: string, limit = 8): ColorResultItem[] {
   return out;
 }
 
-export function searchColors(rawQuery: string, limit = 16): ColorSearchResponse {
+export function searchColors(
+  rawQuery: string,
+  limit = 16,
+  extraCustomColors?: ColorResultItem[]
+): ColorSearchResponse {
   const trimmed = String(rawQuery || '').trim();
   if (!trimmed) {
     return {
@@ -348,6 +434,9 @@ export function searchColors(rawQuery: string, limit = 16): ColorSearchResponse 
       needsClarification: false,
       prompt: '',
       results: [],
+      hasExactNameMatch: false,
+      wordCount: 0,
+      shouldLookupOnline: false,
     };
   }
 
@@ -362,10 +451,13 @@ export function searchColors(rawQuery: string, limit = 16): ColorSearchResponse 
       prompt: `Code reconnu : ${meta.hex} (${meta.rgb})`,
       exactMatch: { ...meta, isExactCode: true },
       results: [{ ...meta, isExactCode: true }, ...nearby],
+      hasExactNameMatch: true,
+      wordCount: 0,
+      shouldLookupOnline: false,
     };
   }
 
-  // 2. Partial HEX prefix search (e.g. "#4a7", "#ff8")
+  // 2. Partial HEX prefix search (e.g. "#4a70b", "#ff")
   if (trimmed.startsWith('#') && /^#[0-9a-f]{1,5}$/i.test(trimmed)) {
     const prefix = trimmed.toUpperCase();
     const matches: ColorResultItem[] = [];
@@ -382,6 +474,9 @@ export function searchColors(rawQuery: string, limit = 16): ColorSearchResponse 
       needsClarification: false,
       prompt: matches.length > 0 ? `Codes commençant par ${prefix}` : `Aucun code trouvé pour ${prefix}`,
       results: matches,
+      hasExactNameMatch: false,
+      wordCount: 0,
+      shouldLookupOnline: false,
     };
   }
 
@@ -392,14 +487,17 @@ export function searchColors(rawQuery: string, limit = 16): ColorSearchResponse 
       needsClarification: false,
       prompt: '',
       results: [],
+      hasExactNameMatch: false,
+      wordCount: 0,
+      shouldLookupOnline: false,
     };
   }
 
   const compactHtml = norm.replace(/\s+/g, '');
   const tokens = norm.split(' ').filter(Boolean);
+  const wordCount = tokens.length;
 
   // 3. Single-word broad family trigger (e.g. "bleu", "blue", "azul", "vert", "rose", "gris"...)
-  //    Ask the user to specify the shade with 12–16 light→dark choices!
   if (tokens.length === 1) {
     const fam = FAMILY_TRIGGER_MAP.get(tokens[0]);
     if (fam) {
@@ -409,6 +507,9 @@ export function searchColors(rawQuery: string, limit = 16): ColorSearchResponse 
         needsClarification: true,
         prompt: `Précisez la nuance de ${fam.labelFr} souhaitée (${shades.length} choix du clair au foncé) :`,
         results: shades,
+        hasExactNameMatch: true,
+        wordCount,
+        shouldLookupOnline: false,
       };
     }
 
@@ -420,6 +521,9 @@ export function searchColors(rawQuery: string, limit = 16): ColorSearchResponse 
         needsClarification: true,
         prompt: `Précisez la teinte ${mood.labelFr} souhaitée (${shades.length} choix du clair au foncé) :`,
         results: shades,
+        hasExactNameMatch: true,
+        wordCount,
+        shouldLookupOnline: false,
       };
     }
 
@@ -445,22 +549,61 @@ export function searchColors(rawQuery: string, limit = 16): ColorSearchResponse 
         prompt: `Nom HTML/CSS officiel : ${exactHtml.entry.htmlName}`,
         exactMatch: exactHtml.item,
         results: [exactHtml.item, ...uniqueNearby],
+        hasExactNameMatch: true,
+        wordCount,
+        shouldLookupOnline: false,
       };
     }
   }
 
+  // Build searchable pool including saved custom colors (from prior online lookups)
+  const customList = extraCustomColors ?? getSavedCustomColors();
+  let hasExactNameMatch = false;
+  const customScored: Array<{ item: ColorResultItem; score: number }> = [];
+  const exactPhraseMatch = (candidate: string) => {
+    if (!candidate) return false;
+    if (candidate === norm) return true;
+    return wordCount >= 2 && (` ${candidate} `).includes(` ${norm} `);
+  };
+
+  for (const item of customList) {
+    const normName = normalizeColorText(item.nameFr);
+    if (normName === norm) {
+      hasExactNameMatch = true;
+      customScored.push({ item, score: 1300 });
+    } else if (exactPhraseMatch(normName)) {
+      hasExactNameMatch = true;
+      customScored.push({ item, score: 900 });
+    } else if (normName.startsWith(norm)) {
+      customScored.push({ item, score: 820 });
+    } else if (tokens.every((t) => normName.includes(t))) {
+      customScored.push({ item, score: 560 });
+    }
+  }
+
   // 5. Ranked fuzzy & multi-word search across FR / EN / ES / HTML names / aliases / tags
-  const scored: Array<{ idx: IndexedColor; score: number }> = [];
+  const scored: Array<{ item: ColorResultItem; score: number }> = [...customScored];
 
   for (const idx of INDEXED_COLORS) {
     let score = 0;
 
     if (idx.normHtml && idx.normHtml === compactHtml) {
       score = 1200;
+      hasExactNameMatch = true;
     } else if (idx.normFr === norm || idx.normEn === norm || idx.normEs === norm) {
       score = 1100;
+      hasExactNameMatch = true;
     } else if (idx.normAliases.some((a) => a === norm)) {
       score = 950;
+      hasExactNameMatch = true;
+    } else if (
+      exactPhraseMatch(idx.normFr) ||
+      exactPhraseMatch(idx.normEn) ||
+      exactPhraseMatch(idx.normEs) ||
+      idx.normAliases.some((a) => exactPhraseMatch(a))
+    ) {
+      score = 840;
+      hasExactNameMatch = true;
     } else if (
       idx.normFr.startsWith(norm) ||
       idx.normEn.startsWith(norm) ||
@@ -500,25 +643,27 @@ export function searchColors(rawQuery: string, limit = 16): ColorSearchResponse 
     }
 
     if (score > 0) {
-      // Slight boost for official HTML names and exact family tie-breaker
       if (idx.entry.htmlName) score += 10;
-      scored.push({ idx, score });
+      scored.push({ item: idx.item, score });
     }
   }
 
   scored.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
-    return b.idx.item.luminance - a.idx.item.luminance;
+    return b.item.luminance - a.item.luminance;
   });
 
   const results: ColorResultItem[] = [];
-  const seenHex = new Set<string>();
+  const seenKey = new Set<string>();
   for (const s of scored) {
-    if (seenHex.has(s.idx.entry.hex)) continue;
-    seenHex.add(s.idx.entry.hex);
-    results.push(s.idx.item);
+    const key = `${s.item.hex}:${s.item.isCustom ? normalizeColorText(s.item.nameFr) : 'std'}`;
+    if (seenKey.has(key)) continue;
+    seenKey.add(key);
+    results.push(s.item);
     if (results.length >= limit) break;
   }
+
+  const shouldLookupOnline = wordCount >= 2 && !hasExactNameMatch;
 
   if (results.length === 0) {
     return {
@@ -526,6 +671,9 @@ export function searchColors(rawQuery: string, limit = 16): ColorSearchResponse 
       needsClarification: false,
       prompt: `Aucune couleur locale exacte trouvée pour « ${trimmed} ».`,
       results: [],
+      hasExactNameMatch: false,
+      wordCount,
+      shouldLookupOnline,
     };
   }
 
@@ -534,5 +682,8 @@ export function searchColors(rawQuery: string, limit = 16): ColorSearchResponse 
     needsClarification: false,
     prompt: `${results.length} nuance${results.length > 1 ? 's' : ''} trouvée${results.length > 1 ? 's' : ''} :`,
     results,
+    hasExactNameMatch,
+    wordCount,
+    shouldLookupOnline,
   };
 }

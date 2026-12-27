@@ -1,9 +1,12 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { Search, X, Loader2, Check } from 'lucide-react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import { Search, X, Loader2, Check, Globe, RotateCw } from 'lucide-react';
 import {
   searchColors,
   getColorMeta,
   normalizeHex,
+  normalizeColorText,
+  getSavedCustomColors,
+  saveCustomColor,
   ColorResultItem,
 } from '../utils/colorSearch';
 
@@ -14,48 +17,89 @@ interface ColorSearchFieldProps {
   placeholder?: string;
 }
 
+const CLIENT_TIMEOUT_MS = 4000;
+const AUTO_LOOKUP_DEBOUNCE_MS = 300;
+
 const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
   label,
   value,
   onChange,
-  placeholder = 'Nom (bleu, verde, cornflowerblue), #HEX, rgb() ou hsl()',
+  placeholder = 'Nom (bleu azur, azul, cornflowerblue), #HEX, rgb() ou hsl()',
 }) => {
   const [query, setQuery] = useState('');
   const [isOpen, setIsOpen] = useState(false);
   const [loadingRemote, setLoadingRemote] = useState(false);
   const [remoteError, setRemoteError] = useState<string | null>(null);
+  const [customColors, setCustomColors] = useState<ColorResultItem[]>([]);
+  const [onlineResult, setOnlineResult] = useState<ColorResultItem | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestIdRef = useRef(0);
+  // Only store keys that completed successfully (not aborted)
+  const resolvedQueriesRef = useRef<Set<string>>(new Set());
 
-  const currentMeta = useMemo(() => getColorMeta(value), [value]);
-  const searchResponse = useMemo(() => searchColors(query, 16), [query]);
-
-  useEffect(() => {
-    return () => {
-      abortRef.current?.abort();
-    };
+  const cancelPendingRequest = useCallback(() => {
+    if (timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    requestIdRef.current += 1;
+    setLoadingRemote(false);
   }, []);
 
-  const applyColor = (item: ColorResultItem) => {
-    onChange(item.hex);
-    setQuery('');
-    setIsOpen(false);
-    setRemoteError(null);
-  };
+  // Load persisted custom colors only on mount to prevent hydration mismatch
+  useEffect(() => {
+    setCustomColors(getSavedCustomColors());
+    return () => {
+      cancelPendingRequest();
+    };
+  }, [cancelPendingRequest]);
 
-  const handleRemoteFallback = async () => {
-    const trimmed = query.trim();
+  const currentMeta = useMemo(() => {
+    const normValue = normalizeHex(value);
+    const savedMatch = normValue
+      ? customColors.find((c) => c.hex.toUpperCase() === normValue.toUpperCase())
+      : undefined;
+    return savedMatch || getColorMeta(value);
+  }, [value, customColors]);
+
+  const searchResponse = useMemo(
+    () => searchColors(query, 16, customColors),
+    [query, customColors]
+  );
+
+  const performOnlineLookup = useCallback(async (rawTerm: string, autoMode: boolean) => {
+    const trimmed = rawTerm.trim();
     if (trimmed.length < 3) return;
+    const normKey = normalizeColorText(trimmed);
+    if (autoMode && resolvedQueriesRef.current.has(normKey)) {
+      setLoadingRemote(false);
+      return;
+    }
 
-    abortRef.current?.abort();
+    cancelPendingRequest();
+    const myRequestId = requestIdRef.current;
     const controller = new AbortController();
     abortRef.current = controller;
 
+    let timedOut = false;
+    timeoutRef.current = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, CLIENT_TIMEOUT_MS);
+
     setLoadingRemote(true);
     setRemoteError(null);
+
     try {
       const res = await fetch('/api/get-color', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ colorName: trimmed }),
         signal: controller.signal,
       });
@@ -67,49 +111,137 @@ const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
         throw new Error('Réponse invalide');
       }
       const data = JSON.parse(raw);
-      const matchHex = String(data?.hex || '').match(/#?([0-9a-f]{3}|[0-9a-f]{6})\b/i);
+
+      if (requestIdRef.current !== myRequestId) return;
+
+      const matchHex = String(data?.hex || '').match(/#?([0-9a-f]{6}|[0-9a-f]{3})\b/i);
       const normalized = matchHex ? normalizeHex(matchHex[0]) : null;
+
       if (normalized) {
-        onChange(normalized);
-        setQuery('');
-        setIsOpen(false);
+        const displayName = String(data?.name || trimmed).trim() || trimmed;
+        resolvedQueriesRef.current.add(normKey);
+        const saved = saveCustomColor(normalized, displayName);
+        if (saved) {
+          setCustomColors(getSavedCustomColors());
+          setOnlineResult(saved);
+          if (!autoMode) {
+            onChange(saved.hex);
+            setQuery('');
+            setIsOpen(false);
+          }
+        }
       } else {
-        setRemoteError('Aucune nuance exacte trouvée. Essayez un nom général (ex. bleu, vert, rouge) ou un code #HEX.');
+        setRemoteError(
+          'Aucune nuance exacte trouvée. Essayez un nom général (ex. bleu, vert, rouge) ou un code #HEX.'
+        );
       }
     } catch (err: any) {
-      if (err?.name === 'AbortError') return;
-      setRemoteError('Impossible de compléter cette recherche pour le moment. Utilisez un nom du répertoire ou un code #HEX.');
+      if (requestIdRef.current !== myRequestId) return;
+      if (timedOut) {
+        setRemoteError(
+          'Recherche trop longue (4 s dépassées). Cliquez sur « Réessayer » ou choisissez une nuance proche.'
+        );
+      } else if (err?.name !== 'AbortError') {
+        setRemoteError(
+          'Recherche momentanément indisponible. Réessayez ou utilisez un code #HEX.'
+        );
+      }
     } finally {
-      if (!controller.signal.aborted) {
+      if (timeoutRef.current) {
+        clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
+      }
+      if (requestIdRef.current === myRequestId) {
+        abortRef.current = null;
         setLoadingRemote(false);
       }
     }
+  }, [cancelPendingRequest, onChange]);
+
+  // Auto-trigger fast lookup after 300ms pause when a 2+ word precise color name is missing locally
+  useEffect(() => {
+    setOnlineResult(null);
+    setRemoteError(null);
+    if (!isOpen || !searchResponse.shouldLookupOnline) {
+      cancelPendingRequest();
+      return;
+    }
+
+    const normKey = normalizeColorText(query);
+    if (resolvedQueriesRef.current.has(normKey)) {
+      cancelPendingRequest();
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      performOnlineLookup(query, true);
+    }, AUTO_LOOKUP_DEBOUNCE_MS);
+
+    return () => {
+      clearTimeout(timer);
+      cancelPendingRequest();
+    };
+  }, [query, isOpen, searchResponse.shouldLookupOnline, performOnlineLookup, cancelPendingRequest]);
+
+  const combinedResults = useMemo(() => {
+    if (!onlineResult) return searchResponse.results;
+    const normOnline = normalizeColorText(onlineResult.nameFr);
+    const rest = searchResponse.results.filter(
+      (item) =>
+        !(
+          item.hex.toUpperCase() === onlineResult.hex.toUpperCase() &&
+          normalizeColorText(item.nameFr) === normOnline
+        )
+    );
+    return [onlineResult, ...rest];
+  }, [onlineResult, searchResponse.results]);
+
+  const applyColor = (item: ColorResultItem) => {
+    cancelPendingRequest();
+    onChange(item.hex);
+    setQuery('');
+    setOnlineResult(null);
+    setIsOpen(false);
+    setRemoteError(null);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
+      cancelPendingRequest();
       setIsOpen(false);
       setQuery('');
+      setOnlineResult(null);
       setRemoteError(null);
       return;
     }
     if (e.key === 'Enter') {
       e.preventDefault();
       if (searchResponse.needsClarification) {
-        // Keep the clarification grid open so user picks a shade explicitly
         setIsOpen(true);
+        return;
+      }
+      if (onlineResult) {
+        applyColor(onlineResult);
         return;
       }
       if (searchResponse.exactMatch) {
         applyColor(searchResponse.exactMatch);
         return;
       }
-      if (searchResponse.results.length > 0) {
-        applyColor(searchResponse.results[0]);
+      if (searchResponse.hasExactNameMatch && combinedResults.length > 0) {
+        applyColor(combinedResults[0]);
+        return;
+      }
+      if (searchResponse.shouldLookupOnline) {
+        performOnlineLookup(query, false);
+        return;
+      }
+      if (combinedResults.length > 0) {
+        applyColor(combinedResults[0]);
         return;
       }
       if (query.trim().length >= 3) {
-        handleRemoteFallback();
+        performOnlineLookup(query, false);
       }
     }
   };
@@ -149,7 +281,6 @@ const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
             onChange={(e) => {
               setQuery(e.target.value);
               setIsOpen(true);
-              setRemoteError(null);
             }}
             onKeyDown={handleKeyDown}
             placeholder={placeholder}
@@ -159,14 +290,16 @@ const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
           {loadingRemote ? (
             <Loader2
               size={16}
-              className="absolute right-3.5 top-1/2 -translate-y-1/2 animate-spin opacity-60"
+              className="absolute right-3.5 top-1/2 -translate-y-1/2 animate-spin opacity-70"
             />
           ) : (
             query && (
               <button
                 type="button"
                 onClick={() => {
+                  cancelPendingRequest();
                   setQuery('');
+                  setOnlineResult(null);
                   setRemoteError(null);
                 }}
                 aria-label="Effacer la recherche"
@@ -201,25 +334,55 @@ const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
       {showPanel && (
         <div className="p-3.5 bg-black/40 rounded-2xl border border-white/10 space-y-3 animate-in fade-in slide-in-from-top-1 duration-150">
           <div className="flex items-center justify-between gap-2">
-            <p
-              className={`text-xs font-bold ${
-                searchResponse.needsClarification ? 'text-amber-300' : 'opacity-80'
-              }`}
-            >
-              {searchResponse.prompt}
-            </p>
+            <div className="flex items-center gap-2 min-w-0">
+              {loadingRemote && (
+                <Loader2 size={13} className="animate-spin shrink-0 opacity-80" />
+              )}
+              <p
+                className={`text-xs font-bold truncate ${
+                  searchResponse.needsClarification
+                    ? 'text-amber-300'
+                    : onlineResult
+                      ? 'text-emerald-300'
+                      : 'opacity-80'
+                }`}
+              >
+                {loadingRemote
+                  ? `Recherche rapide de « ${query.trim()} »…`
+                  : onlineResult
+                    ? `Nuance précise trouvée et mémorisée en tête :`
+                    : searchResponse.prompt}
+              </p>
+            </div>
             <button
               type="button"
-              onClick={() => setIsOpen(false)}
-              className="text-[10px] uppercase font-bold opacity-50 hover:opacity-100 px-2 py-1 rounded-md hover:bg-white/10 transition-all"
+              onClick={() => {
+                cancelPendingRequest();
+                setIsOpen(false);
+              }}
+              className="text-[10px] uppercase font-bold opacity-50 hover:opacity-100 px-2 py-1 rounded-md hover:bg-white/10 transition-all shrink-0"
             >
               Fermer
             </button>
           </div>
 
-          {searchResponse.results.length > 0 ? (
+          {remoteError && (
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-400/25 text-xs text-amber-200">
+              <span className="leading-snug">{remoteError}</span>
+              <button
+                type="button"
+                onClick={() => performOnlineLookup(query, false)}
+                disabled={loadingRemote}
+                className="shrink-0 px-2.5 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 font-bold text-[11px] flex items-center gap-1 transition-all"
+              >
+                <RotateCw size={11} /> Réessayer
+              </button>
+            </div>
+          )}
+
+          {combinedResults.length > 0 ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 max-h-72 overflow-y-auto pr-1">
-              {searchResponse.results.map((item) => {
+              {combinedResults.map((item) => {
                 const isSelected = currentMeta.hex.toUpperCase() === item.hex.toUpperCase();
                 return (
                   <button
@@ -229,7 +392,9 @@ const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
                     className={`group flex flex-col text-left p-2 rounded-xl border transition-all ${
                       isSelected
                         ? 'border-[var(--btn-color)] bg-white/15'
-                        : 'border-white/10 bg-white/[0.04] hover:bg-white/10 hover:border-white/25'
+                        : item.isCustom
+                          ? 'border-emerald-400/35 bg-emerald-500/10 hover:bg-emerald-500/20'
+                          : 'border-white/10 bg-white/[0.04] hover:bg-white/10 hover:border-white/25'
                     }`}
                   >
                     <div
@@ -239,6 +404,11 @@ const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
                       {isSelected && (
                         <span className="p-0.5 rounded-full bg-black/60 text-white">
                           <Check size={12} />
+                        </span>
+                      )}
+                      {item.isCustom && !isSelected && (
+                        <span className="absolute top-1 right-1 px-1 py-0.5 rounded bg-black/65 text-[8px] font-bold text-white flex items-center gap-0.5">
+                          <Globe size={8} /> Mémorisée
                         </span>
                       )}
                     </div>
@@ -256,26 +426,24 @@ const ColorSearchField: React.FC<ColorSearchFieldProps> = ({
               })}
             </div>
           ) : (
-            <div className="space-y-2.5 text-xs">
-              <p className="opacity-65">
-                Essayez un nom général (<em>bleu, vert, rouge, gris, beige, azul, green…</em>), un
-                code HTML (<em>cornflowerblue, teal</em>) ou un code (<em>#2563EB, rgb(37,99,235)</em>).
-              </p>
-              {query.trim().length >= 3 && (
-                <button
-                  type="button"
-                  onClick={handleRemoteFallback}
-                  disabled={loadingRemote}
-                  className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 font-bold text-xs transition-all flex items-center gap-2 disabled:opacity-50"
-                >
-                  {loadingRemote && <Loader2 size={14} className="animate-spin" />}
-                  Rechercher cette nuance
-                </button>
-              )}
-              {remoteError && (
-                <p className="text-amber-300 text-[11px]">{remoteError}</p>
-              )}
-            </div>
+            !loadingRemote &&
+            !remoteError && (
+              <div className="space-y-2.5 text-xs">
+                <p className="opacity-65">
+                  Essayez un nom général (<em>bleu, vert, rouge, gris, beige, azul, green…</em>), un
+                  code HTML (<em>cornflowerblue, teal</em>) ou un code (<em>#2563EB, rgb(37,99,235)</em>).
+                </p>
+                {query.trim().length >= 3 && (
+                  <button
+                    type="button"
+                    onClick={() => performOnlineLookup(query, false)}
+                    className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 font-bold text-xs transition-all flex items-center gap-2"
+                  >
+                    <Globe size={14} /> Rechercher cette nuance
+                  </button>
+                )}
+              </div>
+            )
           )}
         </div>
       )}
