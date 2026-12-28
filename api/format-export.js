@@ -36,8 +36,68 @@ const ALLOWED_STYLE_PROPS = new Set([
   'border-radius', 'border-collapse',
   'display', 'width', 'max-width', 'max-height', 'height',
   'vertical-align', 'page-break-inside', 'break-inside', 'page-break-after', 'break-after',
-  'word-break', 'overflow-wrap', 'white-space',
+  'page-break-before', 'break-before', 'orphans', 'widows', 'table-layout', 'object-fit',
+  'word-break', 'overflow-wrap', 'word-wrap', 'hyphens', 'white-space',
 ]);
+
+function isVideoOrBroadcastThumbnail(imgUrl = '', caption = '') {
+  const lower = String(imgUrl || '').toLowerCase();
+  const capLower = String(caption || '').toLowerCase();
+  if (!lower) return false;
+  if (
+    /(?:^|[/_.-])(?:jwb(?:cov|vod|ai|nws)?|pub-jwb|osg)(?:[/_.-]|$)/i.test(lower) ||
+    lower.includes('tv.jw.org') ||
+    lower.includes('/mediaitems/') ||
+    lower.includes('/thumbnail') ||
+    /\/img\/p\/50\d{6,}\//i.test(lower) ||
+    /\/50\d{6,}_univ_/i.test(lower)
+  ) {
+    return true;
+  }
+  if (
+    capLower.includes('vignette officielle') ||
+    capLower.includes('aperçu vidéo') ||
+    capLower.includes('video thumbnail') ||
+    capLower.includes('jw broadcasting') ||
+    capLower.includes('jw télédiffusion')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function stripVideoThumbnailMarkdown(md = '') {
+  return String(md || '').replace(
+    /!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/gi,
+    (match, alt, url) => (isVideoOrBroadcastThumbnail(url, alt) ? '' : match)
+  );
+}
+
+function normalizeMarkdownForExport(rawMd = '') {
+  const cleaned = stripVideoThumbnailMarkdown(rawMd).replace(/\r\n/g, '\n');
+  const lines = cleaned.split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trimEnd();
+    const trimmed = line.trim();
+    const prevTrimmed = out.length > 0 ? out[out.length - 1].trim() : '';
+
+    // Ensure standalone headings, images, and hr are cleanly separated by blank lines
+    const isHeading = /^#{1,6}\s+/.test(trimmed);
+    const isStandaloneImg = /^!\[[^\]]*\]\(https?:\/\/[^)\s]+\)$/.test(trimmed);
+    const isHr = /^---+$/.test(trimmed);
+
+    if ((isHeading || isStandaloneImg || isHr) && prevTrimmed !== '') {
+      out.push('');
+    }
+    out.push(line);
+    const nextTrimmed = i + 1 < lines.length ? lines[i + 1].trim() : '';
+    if ((isHeading || isStandaloneImg || isHr) && nextTrimmed !== '') {
+      out.push('');
+    }
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
 
 function normalizeHexColor(input, fallback = '#4a70b5') {
   const val = String(input || '').trim();
@@ -177,6 +237,32 @@ function sanitizeExportHtml(rawHtml = '') {
     cleaned = cleaned.replace(selfRe, '');
   }
 
+  // Remove any figure or standalone img pointing to a video/broadcast preview thumbnail (any attribute order)
+  cleaned = cleaned.replace(
+    /<figure\b[^>]*>[\s\S]*?<\/figure>/gi,
+    (fullMatch) => {
+      const imgTag = fullMatch.match(/<img\b([^>]*)>/i);
+      if (!imgTag) return fullMatch;
+      const attrs = imgTag[1] || '';
+      const srcMatch = attrs.match(/src\s*=\s*"([^"]+)"/i) || attrs.match(/src\s*=\s*'([^']+)'/i);
+      const altMatch = attrs.match(/alt\s*=\s*"([^"]*)"/i) || attrs.match(/alt\s*=\s*'([^']*)'/i);
+      const capMatch = fullMatch.match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i);
+      const capText = (altMatch?.[1] || capMatch?.[1] || '').replace(/<[^>]+>/g, '').trim();
+      return srcMatch && isVideoOrBroadcastThumbnail(srcMatch[1], capText) ? '' : fullMatch;
+    }
+  );
+  cleaned = cleaned.replace(
+    /<img\b([^>]*)>/gi,
+    (fullMatch, attrs) => {
+      const srcMatch = attrs.match(/src="([^"]+)"/i);
+      const altMatch = attrs.match(/alt="([^"]*)"/i);
+      if (srcMatch && isVideoOrBroadcastThumbnail(srcMatch[1], altMatch ? altMatch[1] : '')) {
+        return '';
+      }
+      return fullMatch;
+    }
+  );
+
   // Filter remaining tags through strict allowlist
   return cleaned.replace(/<\/?([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>/g, (fullMatch, rawTag, rawAttrs) => {
     const isClosing = fullMatch.startsWith('</');
@@ -204,21 +290,23 @@ function sanitizeExportHtml(rawHtml = '') {
 
 function renderInlineMarkdown(text = '', btnColor = '#4a70b5') {
   let s = escapeHtmlText(text);
-  // Images
+  // Images (skip video/broadcast preview thumbnails, preserve full aspect ratio)
   s = s.replace(
     /!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/gi,
-    (_, alt, url) =>
-      `<figure style="margin:16px 0;text-align:center;"><img src="${url}" alt="${alt}" style="max-width:100%;max-height:380px;border-radius:10px;border:1px solid #e4e4e7;display:block;margin:0 auto;" />${
+    (_, alt, url) => {
+      if (isVideoOrBroadcastThumbnail(url, alt)) return '';
+      return `<figure style="margin:16px 0;text-align:center;break-inside:avoid;page-break-inside:avoid;"><img src="${url}" alt="${alt}" style="max-width:100%;width:auto;height:auto;max-height:360px;object-fit:contain;border-radius:8px;border:1px solid #e4e4e7;display:block;margin:0 auto;" />${
         alt
-          ? `<figcaption style="font-size:12px;color:#52525b;font-style:italic;margin-top:6px;">${alt}</figcaption>`
+          ? `<figcaption style="font-size:12px;color:#52525b;font-style:italic;margin-top:6px;overflow-wrap:break-word;word-break:normal;">${alt}</figcaption>`
           : ''
-      }</figure>`
+      }</figure>`;
+    }
   );
   // Links
   s = s.replace(
     /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gi,
     (_, label, url) =>
-      `<a href="${url}" target="_blank" rel="noopener noreferrer" style="color:${btnColor};text-decoration:underline;">${label}</a>`
+      `<a href="${url}" target="_blank" rel="noopener noreferrer" style="color:${btnColor};text-decoration:underline;overflow-wrap:anywhere;word-break:break-word;">${label}</a>`
   );
   // Bold + italic
   s = s.replace(/\*\*\*([^*]+)\*\*\*/g, `<strong style="color:${btnColor};"><em>$1</em></strong>`);
@@ -227,19 +315,19 @@ function renderInlineMarkdown(text = '', btnColor = '#4a70b5') {
   // Italic
   s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
   // Inline code
-  s = s.replace(/`([^`]+)`/g, '<code style="background:#f4f4f5;padding:1px 5px;border-radius:4px;font-size:0.9em;">$1</code>');
+  s = s.replace(/`([^`]+)`/g, '<code style="background:#f4f4f5;padding:1px 5px;border-radius:4px;font-size:0.9em;overflow-wrap:break-word;">$1</code>');
   return s;
 }
 
 function buildFallbackFormattedHtml({ title, typeLabel, date, content, btnColor }) {
   const lines = String(content || '').split('\n');
   const htmlParts = [
-    `<div style="background:#ffffff;color:#18181b;font-family:Inter,Arial,Helvetica,sans-serif;line-height:1.65;">`,
-    `<header style="border-bottom:3px solid ${btnColor};padding-bottom:14px;margin-bottom:22px;">`,
+    `<div style="background:#ffffff;color:#18181b;font-family:Inter,Arial,Helvetica,sans-serif;line-height:1.65;word-break:normal;overflow-wrap:break-word;hyphens:none;">`,
+    `<header style="border-bottom:3px solid ${btnColor};padding-bottom:14px;margin-bottom:22px;break-inside:avoid;page-break-inside:avoid;">`,
     typeLabel
       ? `<div style="display:inline-block;background:${btnColor};color:#ffffff;font-size:10px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;padding:4px 10px;border-radius:6px;margin-bottom:10px;">${escapeHtmlText(typeLabel)}</div>`
       : '',
-    `<h1 style="margin:0 0 6px 0;font-size:26px;font-weight:800;color:${btnColor};line-height:1.2;">${escapeHtmlText(title)}</h1>`,
+    `<h1 style="margin:0 0 6px 0;font-size:26px;font-weight:800;color:${btnColor};line-height:1.25;break-after:avoid;page-break-after:avoid;">${escapeHtmlText(title)}</h1>`,
     date ? `<p style="margin:0;font-size:12px;color:#71717a;">${escapeHtmlText(date)}</p>` : '',
     `</header>`,
   ];
@@ -264,7 +352,7 @@ function buildFallbackFormattedHtml({ title, typeLabel, date, content, btnColor 
   const flushBlockquote = () => {
     if (blockquoteLines.length === 0) return;
     htmlParts.push(
-      `<blockquote style="margin:14px 0;padding:12px 16px;background:#f8fafc;border-left:4px solid ${btnColor};border-radius:6px;color:#18181b;">${blockquoteLines
+      `<blockquote style="margin:14px 0;padding:12px 16px;background:#f8fafc;border-left:4px solid ${btnColor};border-radius:6px;color:#18181b;break-inside:avoid;page-break-inside:avoid;word-break:normal;overflow-wrap:break-word;">${blockquoteLines
         .map((l) => `<p style="margin:4px 0;">${renderInlineMarkdown(l, btnColor)}</p>`)
         .join('')}</blockquote>`
     );
@@ -307,27 +395,27 @@ function buildFallbackFormattedHtml({ title, typeLabel, date, content, btnColor 
         .map((c) => c.trim());
       if (!inTable) {
         htmlParts.push(
-          '<table style="width:100%;border-collapse:collapse;margin:14px 0;font-size:13px;">'
+          '<table style="width:100%;table-layout:fixed;border-collapse:collapse;margin:14px 0;font-size:13px;">'
         );
         inTable = true;
         tableHeaderDone = false;
       }
       if (!tableHeaderDone) {
         htmlParts.push(
-          `<thead><tr>${cells
+          `<thead><tr style="break-inside:avoid;page-break-inside:avoid;">${cells
             .map(
               (c) =>
-                `<th style="background:${btnColor};color:#ffffff;text-align:left;padding:8px 10px;border:1px solid ${btnColor};font-weight:700;">${renderInlineMarkdown(c, '#ffffff')}</th>`
+                `<th style="background:${btnColor};color:#ffffff;text-align:left;padding:8px 10px;border:1px solid ${btnColor};font-weight:700;word-break:normal;overflow-wrap:break-word;">${renderInlineMarkdown(c, '#ffffff')}</th>`
             )
             .join('')}</tr></thead><tbody>`
         );
         tableHeaderDone = true;
       } else {
         htmlParts.push(
-          `<tr>${cells
+          `<tr style="break-inside:avoid;page-break-inside:avoid;">${cells
             .map(
               (c) =>
-                `<td style="padding:8px 10px;border:1px solid #e4e4e7;vertical-align:top;color:#18181b;">${renderInlineMarkdown(c, btnColor)}</td>`
+                `<td style="padding:8px 10px;border:1px solid #e4e4e7;vertical-align:top;color:#18181b;word-break:normal;overflow-wrap:break-word;">${renderInlineMarkdown(c, btnColor)}</td>`
             )
             .join('')}</tr>`
         );
@@ -340,17 +428,17 @@ function buildFallbackFormattedHtml({ title, typeLabel, date, content, btnColor 
     if (line.startsWith('### ')) {
       flushLists();
       htmlParts.push(
-        `<h3 style="margin:18px 0 8px 0;font-size:16px;font-weight:700;color:${btnColor};">${renderInlineMarkdown(line.replace(/^###\s+/, ''), btnColor)}</h3>`
+        `<h3 style="margin:18px 0 8px 0;font-size:16px;font-weight:700;color:${btnColor};break-after:avoid;page-break-after:avoid;">${renderInlineMarkdown(line.replace(/^###\s+/, ''), btnColor)}</h3>`
       );
     } else if (line.startsWith('## ')) {
       flushLists();
       htmlParts.push(
-        `<h2 style="margin:22px 0 10px 0;font-size:19px;font-weight:800;color:${btnColor};border-bottom:1px solid ${btnColor};padding-bottom:4px;">${renderInlineMarkdown(line.replace(/^##\s+/, ''), btnColor)}</h2>`
+        `<h2 style="margin:22px 0 10px 0;font-size:19px;font-weight:800;color:${btnColor};border-bottom:1px solid ${btnColor};padding-bottom:4px;break-after:avoid;page-break-after:avoid;">${renderInlineMarkdown(line.replace(/^##\s+/, ''), btnColor)}</h2>`
       );
     } else if (line.startsWith('# ')) {
       flushLists();
       htmlParts.push(
-        `<h1 style="margin:20px 0 10px 0;font-size:22px;font-weight:800;color:${btnColor};">${renderInlineMarkdown(line.replace(/^#\s+/, ''), btnColor)}</h1>`
+        `<h1 style="margin:20px 0 10px 0;font-size:22px;font-weight:800;color:${btnColor};break-after:avoid;page-break-after:avoid;">${renderInlineMarkdown(line.replace(/^#\s+/, ''), btnColor)}</h1>`
       );
     } else if (/^[-*o]\s+/.test(line)) {
       if (inOl) {
@@ -477,7 +565,7 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: true, message: 'Contenu vide à exporter.' });
     }
 
-    const contentSlice = content.slice(0, 45000);
+    const contentSlice = stripVideoThumbnailMarkdown(content).slice(0, 45000);
 
     if (format === 'md') {
       try {
@@ -524,7 +612,9 @@ ${contentSlice}`;
           }
         );
 
-        const formattedMarkdown = stripMarkdownFences(mdRes?.text || '') || content;
+        const formattedMarkdown = normalizeMarkdownForExport(
+          stripMarkdownFences(mdRes?.text || '') || contentSlice
+        );
         return res.status(200).json({
           ok: true,
           format: 'md',
@@ -537,7 +627,9 @@ ${contentSlice}`;
         return res.status(200).json({
           ok: true,
           format: 'md',
-          formattedMarkdown: `# ${title}\n*${typeLabel}${date ? ` — ${date}` : ''}*\n\n${content}`,
+          formattedMarkdown: normalizeMarkdownForExport(
+            `# ${title}\n*${typeLabel}${date ? ` — ${date}` : ''}*\n\n${contentSlice}`
+          ),
           btnColor,
           usedFallback: true,
         });
@@ -559,11 +651,18 @@ PALETTE & DESIGN OBLIGATOIRES :
   - les en-têtes de tableaux \`<th>\` (\`background:${btnColor};color:#ffffff\`)
   - les liens \`<a>\`
 - Utilise UNIQUEMENT des **styles CSS inline** (\`style="..."\`) compatibles PDF/DOC/DOCX/JPG (aucune classe Tailwind, aucun \`<style>\`, aucun \`<script>\`, aucun \`<html>\`/\`<body>\`).
+- **ANTI-COUPURE & MISE EN PAGE OBLIGATOIRES** :
+  - Ajoute \`break-after:avoid;page-break-after:avoid\` sur tous les titres \`h1\`/\`h2\`/\`h3\`.
+  - Ajoute \`break-inside:avoid;page-break-inside:avoid\` sur \`header\`, \`figure\`, \`blockquote\`, \`tr\`.
+  - Pour chaque \`img\`, utilise \`max-width:100%;width:auto;height:auto;max-height:360px;object-fit:contain;display:block;margin:0 auto;\` pour éviter toute image tronquée.
+  - Pour chaque \`table\`, utilise \`width:100%;table-layout:fixed;border-collapse:collapse;\` avec \`word-break:normal;overflow-wrap:break-word;\` sur les cellules.
+  - Ne coupe jamais les mots au milieu : \`word-break:normal;overflow-wrap:break-word;hyphens:none;\`.
 - Langue : ${langMeta.instructionName}.
 ${langDirective}
 
 RÈGLE ABSOLUE DE FIDÉLITÉ :
-- **CONSERVE 100 % du contenu original** (chaque question, chaque réponse, chaque extrait « ... », chaque verset, chaque cantique d'ouverture/fin avec son lien et sa formule, chaque image \`<img src="..." alt="..." />\`, chaque lien vidéo/article, chaque tableau et les Sources).
+- **CONSERVE 100 % du contenu original** (chaque question, chaque réponse, chaque extrait « ... », chaque verset, chaque cantique d'ouverture/fin avec son lien et sa formule, chaque image d'article \`<img src="..." alt="..." />\`, chaque lien vidéo/article, chaque tableau et les Sources).
+- **N'ajoute ni n'affiche aucune image d'aperçu ou miniature de vidéo.**
 - **Laisse chaque image, vidéo et citation à l'emplacement exact** où elle apparaît dans le texte (ne les regroupe JAMAIS à la fin).
 - Renvoie UNIQUEMENT le fragment HTML commençant par \`<div style="background:#ffffff;...">\` et finissant par \`</div>\`, sans bloc \`\`\`html ni commentaire.
 
@@ -633,7 +732,9 @@ ${contentSlice}`;
       return res.status(200).json({
         ok: true,
         format: 'md',
-        formattedMarkdown: `# ${title}\n*${typeLabel}${date ? ` — ${date}` : ''}*\n\n${content}`,
+        formattedMarkdown: normalizeMarkdownForExport(
+          `# ${title}\n*${typeLabel}${date ? ` — ${date}` : ''}*\n\n${stripVideoThumbnailMarkdown(content)}`
+        ),
         btnColor,
         usedFallback: true,
       });

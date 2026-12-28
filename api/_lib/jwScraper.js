@@ -116,12 +116,39 @@ function resolveAbsoluteUrl(rawUrl, baseUrl) {
   }
 }
 
-function isUsefulContentImage(imgUrl) {
+function isVideoOrBroadcastThumbnail(imgUrl = '', caption = '') {
+  const lower = String(imgUrl || '').toLowerCase();
+  const capLower = String(caption || '').toLowerCase();
+  if (!lower) return false;
+  if (
+    /(?:^|[/_.-])(?:jwb(?:cov|vod|ai|nws)?|pub-jwb|osg)(?:[/_.-]|$)/i.test(lower) ||
+    lower.includes('tv.jw.org') ||
+    lower.includes('/mediaitems/') ||
+    lower.includes('/thumbnail') ||
+    /\/img\/p\/50\d{6,}\//i.test(lower) ||
+    /\/50\d{6,}_univ_/i.test(lower)
+  ) {
+    return true;
+  }
+  if (
+    capLower.includes('vignette officielle') ||
+    capLower.includes('aperçu vidéo') ||
+    capLower.includes('video thumbnail') ||
+    capLower.includes('jw broadcasting') ||
+    capLower.includes('jw télédiffusion')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isUsefulContentImage(imgUrl, caption = '') {
   if (!imgUrl) return false;
   const lower = imgUrl.toLowerCase();
   if (lower.endsWith('.svg') || lower.includes('sprite') || lower.includes('favicon')) return false;
   if (lower.includes('pixel') || lower.includes('1x1') || lower.includes('logo')) return false;
-  if (lower.includes('/thumbnail') || lower.includes('blank.') || lower.includes('spinner')) return false;
+  if (lower.includes('blank.') || lower.includes('spinner')) return false;
+  if (isVideoOrBroadcastThumbnail(imgUrl, caption)) return false;
   return /^https?:\/\//i.test(imgUrl);
 }
 
@@ -869,13 +896,7 @@ export async function scrapeSingleUrl(
           result.scrapedOk = true;
           result.title = mediaInfo.title;
           result.publicationInfo = 'JW Broadcasting / Médiathèque JW.ORG';
-          if (mediaInfo.thumbnail) {
-            result.images.push({
-              url: mediaInfo.thumbnail,
-              caption: mediaInfo.title,
-              alt: mediaInfo.title,
-            });
-          }
+          // Do NOT add video preview thumbnail to result.images
           result.videos.push(mediaInfo);
           result.text = `Média JW.org : ${mediaInfo.title} (${mediaInfo.duration})\nPage : ${mediaInfo.pageUrl}\n${mediaInfo.files
             .map((f) => `- [${f.label} (${f.format})](${f.url})`)
@@ -936,16 +957,25 @@ export async function scrapeSingleUrl(
     const rootNode = extractHtmlBodyRoot($);
 
     const seenImgs = new Set();
-    if (isUsefulContentImage(ogImage)) {
-      seenImgs.add(ogImage);
-      result.images.push({ url: ogImage, caption: extractedTitle || 'Image principale', alt: extractedTitle });
-    }
+    const articleBodyImages = [];
+    const videoThumbnailSet = new Set();
 
     rootNode.find('figure, .media-item, img').each((_, el) => {
       const $el = $(el);
       const isImg = el.tagName?.toLowerCase() === 'img';
       const $img = isImg ? $el : $el.find('img').first();
       if (!$img.length) return;
+
+      // Skip images embedded directly inside video/media player links
+      const closestVideoLink = $img.closest('a[href*="/mediaitems/"], a[href*="lank="], [data-video]');
+      if (closestVideoLink.length > 0) {
+        const vSrc = resolveAbsoluteUrl(
+          $img.attr('src') || $img.attr('data-src') || $img.attr('data-img-src') || $img.attr('data-original') || '',
+          fetchUrl
+        );
+        if (vSrc) videoThumbnailSet.add(vSrc);
+        return;
+      }
 
       const rawSrc =
         $img.attr('src') ||
@@ -954,20 +984,21 @@ export async function scrapeSingleUrl(
         $img.attr('data-original') ||
         '';
       const absUrl = resolveAbsoluteUrl(rawSrc, fetchUrl);
-      if (!isUsefulContentImage(absUrl)) return;
-
       const caption =
         (!isImg ? $el.find('figcaption, .caption, .figCaption').text().trim() : '') ||
         $img.closest('figure').find('figcaption, .caption').text().trim() ||
         $img.attr('alt')?.trim() ||
         '';
 
+      if (!isUsefulContentImage(absUrl, caption) || videoThumbnailSet.has(absUrl)) return;
+
       if (!seenImgs.has(absUrl)) {
         seenImgs.add(absUrl);
-        result.images.push({
+        articleBodyImages.push({
           url: absUrl,
           caption: caption || extractedTitle || 'Illustration de l’article',
           alt: $img.attr('alt')?.trim() || '',
+          source: 'article',
         });
       }
 
@@ -977,6 +1008,18 @@ export async function scrapeSingleUrl(
         );
       }
     });
+
+    // Prioritize real in-article illustrations first; only use og:image as fallback if article has no body images
+    result.images.push(...articleBodyImages);
+    if (articleBodyImages.length === 0 && isUsefulContentImage(ogImage, extractedTitle) && !videoThumbnailSet.has(ogImage)) {
+      seenImgs.add(ogImage);
+      result.images.push({
+        url: ogImage,
+        caption: extractedTitle || 'Illustration de l’article',
+        alt: extractedTitle,
+        source: 'article-og',
+      });
+    }
 
     const pendingVideoKeys = new Map();
     const subLinks = [];
@@ -1045,19 +1088,15 @@ export async function scrapeSingleUrl(
           .map(async ([natKey, fallback]) => {
             const mediaInfo = await fetchMediatorMediaItem(mediatorLang, natKey);
             if (mediaInfo) {
-              if (mediaInfo.thumbnail && !seenImgs.has(mediaInfo.thumbnail)) {
-                seenImgs.add(mediaInfo.thumbnail);
-                result.images.push({
-                  url: mediaInfo.thumbnail,
-                  caption: mediaInfo.title || fallback.title,
-                  alt: mediaInfo.title || fallback.title,
-                });
+              // Track video thumbnail strictly to exclude it from article images
+              if (mediaInfo.thumbnail) {
+                videoThumbnailSet.add(mediaInfo.thumbnail);
               }
               return {
                 title: mediaInfo.title || fallback.title,
                 url: mediaInfo.pageUrl || fallback.url,
                 duration: mediaInfo.duration || '',
-                thumbnail: mediaInfo.thumbnail || '',
+                thumbnail: '',
                 files: mediaInfo.files || [],
               };
             }
@@ -1070,7 +1109,14 @@ export async function scrapeSingleUrl(
           })
       );
       result.videos.push(...resolvedVideos);
+      // Remove any image that turned out to be a video thumbnail
+      if (videoThumbnailSet.size > 0) {
+        result.images = result.images.filter(
+          (img) => img?.url && !videoThumbnailSet.has(img.url) && !isVideoOrBroadcastThumbnail(img.url, img.caption)
+        );
+      }
     }
+    result.videoThumbnails = Array.from(videoThumbnailSet);
 
     let mainText = convert(rootNode.html() || '', {
       wordwrap: false,
@@ -1130,6 +1176,9 @@ export async function scrapeSingleUrl(
             if (!subNodes || subNodes.length === 0) return '';
 
             subNodes.find('img').each((_, imgEl) => {
+              if ($sub(imgEl).closest('a[href*="/mediaitems/"], a[href*="lank="], [data-video]').length > 0) {
+                return;
+              }
               const sSrc = resolveAbsoluteUrl(
                 $sub(imgEl).attr('src') || $sub(imgEl).attr('data-src'),
                 subUrl
@@ -1138,10 +1187,10 @@ export async function scrapeSingleUrl(
                 $sub(imgEl).closest('figure').find('figcaption').text().trim() ||
                 $sub(imgEl).attr('alt')?.trim() ||
                 '';
-              if (isUsefulContentImage(sSrc)) {
+              if (isUsefulContentImage(sSrc, sCap) && !videoThumbnailSet.has(sSrc)) {
                 if (!seenImgs.has(sSrc)) {
                   seenImgs.add(sSrc);
-                  result.images.push({ url: sSrc, caption: sCap || 'Illustration associée', alt: sCap });
+                  result.images.push({ url: sSrc, caption: sCap || 'Illustration associée', alt: sCap, source: 'article-sub' });
                 }
                 $sub(imgEl).replaceWith(
                   `\n[IMAGE_EXTRAITE: ${sSrc}${sCap ? ` | Légende: ${sCap}` : ''}]\n`
@@ -2022,7 +2071,14 @@ export async function searchAndScrapeJW({
     }
   }
 
-  if (contentOptions?.includeVideos || contentOptions?.includeImages || multiSourceSearch) {
+  const bundleVideoThumbnails = new Set();
+  for (const p of bundle.scrapedPages || []) {
+    if (Array.isArray(p?.videoThumbnails)) {
+      p.videoThumbnails.forEach((t) => t && bundleVideoThumbnails.add(t));
+    }
+  }
+
+  if (contentOptions?.includeVideos || multiSourceSearch) {
     const mediaQuery = [
       cleanQuery,
       bundle.publicationInfo?.matchedTitle,
@@ -2033,32 +2089,92 @@ export async function searchAndScrapeJW({
     const mediatorVideos = await searchMediatorVideos(
       mediaQuery,
       lang,
-      contentOptions?.includeVideos || contentOptions?.includeImages ? 6 : 3
+      contentOptions?.includeVideos ? 6 : 3
     );
     for (const mv of mediatorVideos) {
+      if (mv.thumbnail) {
+        bundleVideoThumbnails.add(mv.thumbnail);
+      }
       bundle.videos.push({
         title: mv.title,
         url: mv.url,
         duration: mv.duration,
-        thumbnail: mv.thumbnail,
+        thumbnail: '',
         files: mv.downloadUrl ? [{ label: 'MP4', format: 'MP4', url: mv.downloadUrl }] : [],
       });
-      if (contentOptions?.includeImages && mv.thumbnail && bundle.images.length < 8) {
-        bundle.images.push({
-          url: mv.thumbnail,
-          caption: `Illustration / Vignette officielle JW.org : ${mv.title}`,
-          alt: mv.title,
-        });
-      }
+      // Never push video preview thumbnails into bundle.images
     }
   }
 
+  // Strictly filter out any video preview / broadcast thumbnail from bundle.images
   const seenImgUrls = new Set();
   bundle.images = bundle.images.filter((img) => {
     if (!img?.url || seenImgUrls.has(img.url)) return false;
+    if (bundleVideoThumbnails.has(img.url)) return false;
+    if (!isUsefulContentImage(img.url, img.caption)) return false;
     seenImgUrls.add(img.url);
     return true;
   });
+
+  // Fallback: if images are requested and primary article(s) yielded 0 real article images,
+  // scrape related articles (and if still empty, top article search hits) strictly for article illustrations.
+  if (contentOptions?.includeImages && bundle.images.length === 0) {
+    const alreadyScraped = new Set((bundle.scrapedPages || []).map((p) => (p.url || '').split('#')[0]));
+    const relatedCandidates = (bundle.relatedArticles || [])
+      .map((a) => a?.url || '')
+      .filter(
+        (u) =>
+          u &&
+          (u.includes('wol.jw.org/') || u.includes('jw.org/')) &&
+          !u.includes('/mediaitems/') &&
+          !u.includes('lank=') &&
+          !u.includes('/wol/h/') &&
+          !u.includes('/wol/bc/') &&
+          !u.includes('/rechercher/') &&
+          !alreadyScraped.has(u.split('#')[0])
+      );
+
+    const uniqueRelated = [...new Set(relatedCandidates)].slice(0, 4);
+    let fallbackUrls = uniqueRelated;
+
+    if (fallbackUrls.length === 0 && cleanQuery) {
+      const searchHits = await tryDirectHttpSiteSearch(cleanQuery, lang, 4);
+      fallbackUrls = searchHits.filter(
+        (u) =>
+          u &&
+          !u.includes('/mediaitems/') &&
+          !u.includes('lank=') &&
+          !alreadyScraped.has(u.split('#')[0])
+      );
+    }
+
+    if (fallbackUrls.length > 0) {
+      const extraPages = await Promise.all(
+        fallbackUrls.slice(0, 4).map((u) =>
+          scrapeSingleUrl(u, { deepScraping: false, skipSubLinks: true, lang }).catch(() => null)
+        )
+      );
+      for (const ep of extraPages) {
+        if (!ep || !ep.scrapedOk || !Array.isArray(ep.images)) continue;
+        if (Array.isArray(ep.videoThumbnails)) {
+          ep.videoThumbnails.forEach((t) => t && bundleVideoThumbnails.add(t));
+        }
+        for (const img of ep.images) {
+          if (bundle.images.length >= 6) break;
+          if (!img?.url || seenImgUrls.has(img.url)) continue;
+          if (bundleVideoThumbnails.has(img.url)) continue;
+          if (!isUsefulContentImage(img.url, img.caption)) continue;
+          seenImgUrls.add(img.url);
+          bundle.images.push({
+            ...img,
+            caption: img.caption || ep.title || 'Illustration d’article lié',
+            source: 'related-article',
+          });
+        }
+        if (bundle.images.length >= 4) break;
+      }
+    }
+  }
 
   const seenVidUrls = new Set();
   bundle.videos = bundle.videos.filter((v) => {

@@ -18,6 +18,7 @@ import getColorHandler from './api/get-color.js';
 import formatExportHandler from './api/format-export.js';
 import translateUiHandler from './api/translate-ui.js';
 import translateContentHandler from './api/translate-content.js';
+import imageProxyHandler from './api/image-proxy.js';
 
 // Vercel Packages Integration (as requested)
 import { put } from '@vercel/blob';
@@ -65,6 +66,7 @@ async function startServer() {
   app.post('/api/format-export', wrapApiRoute(formatExportHandler));
   app.post('/api/translate-ui', wrapApiRoute(translateUiHandler));
   app.post('/api/translate-content', wrapApiRoute(translateContentHandler));
+  app.get('/api/image-proxy', wrapApiRoute(imageProxyHandler));
 
   // Dummy endpoint to demonstrate Vercel packages integration
   app.get('/api/vercel-status', async (req, res) => {

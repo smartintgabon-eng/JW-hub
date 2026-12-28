@@ -54,13 +54,13 @@ export function buildContentInclusionBlock({
 
     lines.push(
       `- **Images & Analyse Détaillée (OBLIGATOIRE)** :${refImgs}
-  1. Affiche les images réelles extraites en Markdown exact : \`![Légende descriptive](URL)\` (n'invente JAMAIS d'URL d'image fictive).
+  1. Utilise UNIQUEMENT de véritables illustrations d'articles fournies ci-dessous en Markdown exact : \`![Légende descriptive](URL)\` (n'invente JAMAIS d'URL d'image fictive et n'utilise JAMAIS de miniature ou d'image d'aperçu d'une vidéo comme illustration).
   2. Pour CHAQUE image affichée ou trouvée, rédige une **Analyse Visuelle & Spirituelle Détaillée** : description précise de la scène, lien direct avec la question ou le thème, et comment l'utiliser efficacement.${imgCtx}`
     );
   } else if (!hideBodyUrls && scrapedBundle?.images?.length > 0) {
     const firstImg = scrapedBundle.images[0];
     lines.push(
-      `- **Image d'en-tête disponible** : Si pertinent en début de document, tu peux afficher l'image principale : \`![${firstImg.caption || 'Illustration'}](${firstImg.url})\`.`
+      `- **Image d'en-tête disponible** : Si pertinent en début de document, tu peux afficher l'image principale de l'article : \`![${firstImg.caption || 'Illustration'}](${firstImg.url})\`.`
     );
   }
 
@@ -84,7 +84,7 @@ export function buildContentInclusionBlock({
         ? ` Demandes spécifiques de vidéos : ${videoReferences.join(' ; ')}.`
         : '';
     lines.push(
-      `- **Vidéos & Enregistrements Officiels (OBLIGATOIRE)** :${refVids} Propose et intègre les vidéos officielles pertinentes avec leur titre exact, durée et utilité pratique (sans nommer de site web ni écrire d'URL dans le texte ; les liens vont uniquement dans Sources).${vidCtx}`
+      `- **Vidéos & Enregistrements Officiels (OBLIGATOIRE)** :${refVids} Propose et intègre les vidéos officielles pertinentes avec leur titre exact, durée, lien et utilité pratique — **SANS JAMAIS afficher d'image d'aperçu ou de miniature pour une vidéo** (aucune syntaxe \`![...](...)\` pour les vidéos).${vidCtx}`
     );
   }
 
