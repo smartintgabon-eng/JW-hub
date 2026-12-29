@@ -73,8 +73,22 @@ function stripVideoThumbnailMarkdown(md = '') {
   );
 }
 
+function normalizeTypographicSpaces(text = '') {
+  return String(text || '')
+    .replace(/[\u00A0\u202F\u2009\u2007]/g, ' ')
+    .replace(/(?:\u200B|\u200C|\u200D|\uFEFF)/g, '');
+}
+
+function stripDiagnosticLines(text = '') {
+  return String(text || '')
+    .replace(/^[ \t]*\*?\*?Diagnostic\s*:?\*?\*?\s*\[[^\]]*\][ \t]*\.?[ \t]*$/gim, '')
+    .replace(/^[ \t]*Diagnostic\s*:\s*(?:Lien Direct|Cache|Recherche|Synthèse)[^\n]*$/gim, '');
+}
+
 function normalizeMarkdownForExport(rawMd = '') {
-  const cleaned = stripVideoThumbnailMarkdown(rawMd).replace(/\r\n/g, '\n');
+  const cleaned = stripDiagnosticLines(
+    stripVideoThumbnailMarkdown(normalizeTypographicSpaces(rawMd))
+  ).replace(/\r\n/g, '\n');
   const lines = cleaned.split('\n');
   const out = [];
   for (let i = 0; i < lines.length; i++) {
@@ -263,6 +277,22 @@ function sanitizeExportHtml(rawHtml = '') {
     }
   );
 
+  // Remove any leaked technical Diagnostic line in HTML paragraphs/divs
+  cleaned = cleaned.replace(
+    /<(?:p|div|li|span|em|strong)\b[^>]*>\s*(?:<[^>]+>\s*)*Diagnostic\s*:\s*\[[^\]]*\][\s\S]*?<\/(?:p|div|li|span|em|strong)>/gi,
+    ''
+  );
+  // Convert any leaked raw <p>#### Heading</p> into proper semantic headings
+  cleaned = cleaned.replace(
+    /<p\b[^>]*>\s*(#{1,6})\s+([\s\S]*?)<\/p>/gi,
+    (_, hashes, inner) => {
+      const lvl = Math.min(6, Math.max(1, hashes.length));
+      return `<h${lvl} style="break-after:avoid;page-break-after:avoid;margin:14px 0 6px 0;font-weight:700;">${inner}</h${lvl}>`;
+    }
+  );
+  // Normalize typographic spaces so words never collapse in export engines
+  cleaned = normalizeTypographicSpaces(cleaned);
+
   // Filter remaining tags through strict allowlist
   return cleaned.replace(/<\/?([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>/g, (fullMatch, rawTag, rawAttrs) => {
     const isClosing = fullMatch.startsWith('</');
@@ -295,39 +325,54 @@ function renderInlineMarkdown(text = '', btnColor = '#4a70b5') {
     /!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/gi,
     (_, alt, url) => {
       if (isVideoOrBroadcastThumbnail(url, alt)) return '';
-      return `<figure style="margin:16px 0;text-align:center;break-inside:avoid;page-break-inside:avoid;"><img src="${url}" alt="${alt}" style="max-width:100%;width:auto;height:auto;max-height:360px;object-fit:contain;border-radius:8px;border:1px solid #e4e4e7;display:block;margin:0 auto;" />${
+      return `<figure style="margin:14px 0;text-align:center;break-inside:avoid;page-break-inside:avoid;"><img src="${url}" alt="${alt}" style="max-width:100%;width:auto;height:auto;max-height:360px;object-fit:contain;border-radius:8px;border:1px solid #e4e4e7;display:block;margin:0 auto;" />${
         alt
           ? `<figcaption style="font-size:12px;color:#52525b;font-style:italic;margin-top:6px;overflow-wrap:break-word;word-break:normal;">${alt}</figcaption>`
           : ''
       }</figure>`;
     }
   );
-  // Links
+  // Protect links and inline code so characters inside URLs never disturb bold/italic parsing
+  const tokens = [];
+  const protect = (html) => {
+    const id = `@@EXPTOK${tokens.length}@@`;
+    tokens.push(html);
+    return id;
+  };
   s = s.replace(
     /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gi,
     (_, label, url) =>
-      `<a href="${url}" target="_blank" rel="noopener noreferrer" style="color:${btnColor};text-decoration:underline;overflow-wrap:anywhere;word-break:break-word;">${label}</a>`
+      protect(
+        `<a href="${url}" target="_blank" rel="noopener noreferrer" style="color:${btnColor};text-decoration:underline;overflow-wrap:anywhere;word-break:break-word;">${label}</a>`
+      )
   );
-  // Bold + italic
-  s = s.replace(/\*\*\*([^*]+)\*\*\*/g, `<strong style="color:${btnColor};"><em>$1</em></strong>`);
-  // Bold
-  s = s.replace(/\*\*([^*]+)\*\*/g, `<strong style="color:${btnColor};">$1</strong>`);
-  // Italic
-  s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-  // Inline code
-  s = s.replace(/`([^`]+)`/g, '<code style="background:#f4f4f5;padding:1px 5px;border-radius:4px;font-size:0.9em;overflow-wrap:break-word;">$1</code>');
+  s = s.replace(
+    /`([^`]+)`/g,
+    (_, code) =>
+      protect(
+        `<code style="background:#f4f4f5;padding:1px 5px;border-radius:4px;font-size:0.9em;overflow-wrap:break-word;">${code}</code>`
+      )
+  );
+  // Nested bold + italic (inner boundary-aware pass first so *text (*nested*) text* renders cleanly)
+  s = s.replace(/\*\*\*([\s\S]+?)\*\*\*/g, `<strong style="color:${btnColor};"><em>$1</em></strong>`);
+  s = s.replace(/\*\*([\s\S]+?)\*\*/g, `<strong style="color:${btnColor};">$1</strong>`);
+  s = s.replace(/(^|[\s([«"'])(\*)([^*\s][^*\n]*?[^*\s]|[^*\s])\*($|[\s).,;:!?\]»"'])/g, '$1<em>$3</em>$4');
+  s = s.replace(/\*([^*\n]+?)\*/g, '<em>$1</em>');
+  // Restore protected tokens
+  s = s.replace(/@@EXPTOK(\d+)@@/g, (_, idx) => tokens[Number(idx)] || '');
   return s;
 }
 
 function buildFallbackFormattedHtml({ title, typeLabel, date, content, btnColor }) {
-  const lines = String(content || '').split('\n');
+  const cleanedContent = stripDiagnosticLines(normalizeTypographicSpaces(content || ''));
+  const lines = cleanedContent.split('\n');
   const htmlParts = [
-    `<div style="background:#ffffff;color:#18181b;font-family:Inter,Arial,Helvetica,sans-serif;line-height:1.65;word-break:normal;overflow-wrap:break-word;hyphens:none;">`,
-    `<header style="border-bottom:3px solid ${btnColor};padding-bottom:14px;margin-bottom:22px;break-inside:avoid;page-break-inside:avoid;">`,
+    `<div style="background:#ffffff;color:#18181b;font-family:Arial,Helvetica,sans-serif;line-height:1.62;word-break:normal;overflow-wrap:break-word;hyphens:none;">`,
+    `<header style="border-bottom:3px solid ${btnColor};padding-bottom:14px;margin-bottom:20px;break-inside:avoid;page-break-inside:avoid;">`,
     typeLabel
       ? `<div style="display:inline-block;background:${btnColor};color:#ffffff;font-size:10px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;padding:4px 10px;border-radius:6px;margin-bottom:10px;">${escapeHtmlText(typeLabel)}</div>`
       : '',
-    `<h1 style="margin:0 0 6px 0;font-size:26px;font-weight:800;color:${btnColor};line-height:1.25;break-after:avoid;page-break-after:avoid;">${escapeHtmlText(title)}</h1>`,
+    `<h1 style="margin:0 0 6px 0;font-size:24px;font-weight:800;color:${btnColor};line-height:1.25;break-after:avoid;page-break-after:avoid;">${escapeHtmlText(title)}</h1>`,
     date ? `<p style="margin:0;font-size:12px;color:#71717a;">${escapeHtmlText(date)}</p>` : '',
     `</header>`,
   ];
@@ -425,20 +470,16 @@ function buildFallbackFormattedHtml({ title, typeLabel, date, content, btnColor 
       flushTable();
     }
 
-    if (line.startsWith('### ')) {
+    const headingMatch = line.match(/^(#{1,6})\s+(.+)$/);
+    if (headingMatch) {
       flushLists();
+      const lvl = headingMatch[1].length;
+      const hText = renderInlineMarkdown(headingMatch[2].trim(), btnColor);
+      const sizeMap = { 1: '22px', 2: '18px', 3: '15.5px', 4: '14.5px', 5: '13.5px', 6: '13px' };
+      const borderCss = lvl === 2 ? `border-bottom:1px solid ${btnColor};padding-bottom:4px;` : '';
+      const marginTop = lvl <= 2 ? '20px' : '14px';
       htmlParts.push(
-        `<h3 style="margin:18px 0 8px 0;font-size:16px;font-weight:700;color:${btnColor};break-after:avoid;page-break-after:avoid;">${renderInlineMarkdown(line.replace(/^###\s+/, ''), btnColor)}</h3>`
-      );
-    } else if (line.startsWith('## ')) {
-      flushLists();
-      htmlParts.push(
-        `<h2 style="margin:22px 0 10px 0;font-size:19px;font-weight:800;color:${btnColor};border-bottom:1px solid ${btnColor};padding-bottom:4px;break-after:avoid;page-break-after:avoid;">${renderInlineMarkdown(line.replace(/^##\s+/, ''), btnColor)}</h2>`
-      );
-    } else if (line.startsWith('# ')) {
-      flushLists();
-      htmlParts.push(
-        `<h1 style="margin:20px 0 10px 0;font-size:22px;font-weight:800;color:${btnColor};break-after:avoid;page-break-after:avoid;">${renderInlineMarkdown(line.replace(/^#\s+/, ''), btnColor)}</h1>`
+        `<h${lvl} style="margin:${marginTop} 0 8px 0;font-size:${sizeMap[lvl] || '14px'};font-weight:700;color:${btnColor};${borderCss}break-after:avoid;page-break-after:avoid;">${hText}</h${lvl}>`
       );
     } else if (/^[-*o]\s+/.test(line)) {
       if (inOl) {
@@ -565,7 +606,9 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: true, message: 'Contenu vide à exporter.' });
     }
 
-    const contentSlice = stripVideoThumbnailMarkdown(content).slice(0, 45000);
+    const contentSlice = stripDiagnosticLines(
+      stripVideoThumbnailMarkdown(normalizeTypographicSpaces(content))
+    ).slice(0, 45000);
 
     if (format === 'md') {
       try {
@@ -650,9 +693,11 @@ PALETTE & DESIGN OBLIGATOIRES :
   - les bordures gauches des encadrés \`<blockquote>\` (avec fond très léger \`#f8fafc\`)
   - les en-têtes de tableaux \`<th>\` (\`background:${btnColor};color:#ffffff\`)
   - les liens \`<a>\`
-- Utilise UNIQUEMENT des **styles CSS inline** (\`style="..."\`) compatibles PDF/DOC/DOCX/JPG (aucune classe Tailwind, aucun \`<style>\`, aucun \`<script>\`, aucun \`<html>\`/\`<body>\`).
+- Utilise UNIQUEMENT des **styles CSS inline** (\`style="..."\`) compatibles PDF/DOC/DOCX/JPG (aucune classe Tailwind, aucun \`<style>\`, aucun \`<script>\`, aucun \`<html>\`/\`<body>\`) et la police système \`font-family:Arial,Helvetica,sans-serif\` (jamais de police externe).
 - **ANTI-COUPURE & MISE EN PAGE OBLIGATOIRES** :
-  - Ajoute \`break-after:avoid;page-break-after:avoid\` sur tous les titres \`h1\`/\`h2\`/\`h3\`.
+  - Convertis TOUS les niveaux de titres Markdown \`#\`, \`##\`, \`###\`, \`####\`, \`#####\`, \`######\` en balises HTML \`<h1>\` à \`<h6>\` (aucun \`#\` brut ne doit subsister).
+  - Convertis tous les gras/italiques (y compris imbriqués) en \`<strong>\`/\`<em>\` (aucun \`*\` brut ne doit subsister).
+  - Ajoute \`break-after:avoid;page-break-after:avoid\` sur tous les titres \`h1\` à \`h6\`.
   - Ajoute \`break-inside:avoid;page-break-inside:avoid\` sur \`header\`, \`figure\`, \`blockquote\`, \`tr\`.
   - Pour chaque \`img\`, utilise \`max-width:100%;width:auto;height:auto;max-height:360px;object-fit:contain;display:block;margin:0 auto;\` pour éviter toute image tronquée.
   - Pour chaque \`table\`, utilise \`width:100%;table-layout:fixed;border-collapse:collapse;\` avec \`word-break:normal;overflow-wrap:break-word;\` sur les cellules.
@@ -662,6 +707,7 @@ ${langDirective}
 
 RÈGLE ABSOLUE DE FIDÉLITÉ :
 - **CONSERVE 100 % du contenu original** (chaque question, chaque réponse, chaque extrait « ... », chaque verset, chaque cantique d'ouverture/fin avec son lien et sa formule, chaque image d'article \`<img src="..." alt="..." />\`, chaque lien vidéo/article, chaque tableau et les Sources).
+- **Supprime toute ligne technique commençant par \`Diagnostic :\`.**
 - **N'ajoute ni n'affiche aucune image d'aperçu ou miniature de vidéo.**
 - **Laisse chaque image, vidéo et citation à l'emplacement exact** où elle apparaît dans le texte (ne les regroupe JAMAIS à la fin).
 - Renvoie UNIQUEMENT le fragment HTML commençant par \`<div style="background:#ffffff;...">\` et finissant par \`</div>\`, sans bloc \`\`\`html ni commentaire.
