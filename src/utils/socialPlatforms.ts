@@ -6,7 +6,8 @@ export type SocialPlatformId =
   | 'telegram'
   | 'threads'
   | 'linkedin'
-  | 'sms';
+  | 'sms'
+  | 'phone';
 
 export type InformalCriteriaId =
   | 'latest_news'
@@ -26,6 +27,7 @@ export interface SocialPlatformSpec {
   maxHashtags?: number;
   emojiWeight?: number;
   isSms?: boolean;
+  isPhone?: boolean;
   accentClass: string;
   shortCode: string;
 }
@@ -101,6 +103,15 @@ export const SOCIAL_PLATFORMS: SocialPlatformSpec[] = [
     accentClass: 'text-amber-400 border-amber-400/40 bg-amber-500/10',
     shortCode: 'SMS',
   },
+  {
+    id: 'phone',
+    name: 'Appel téléphonique',
+    maxChars: 2400,
+    recommendedMax: 1800,
+    isPhone: true,
+    accentClass: 'text-violet-400 border-violet-400/40 bg-violet-500/10',
+    shortCode: 'TEL',
+  },
 ];
 
 export function getPlatformSpec(id: SocialPlatformId): SocialPlatformSpec {
@@ -123,6 +134,7 @@ export interface PlatformTextMetrics {
   segments: number;
   hashtagCount: number;
   tooManyHashtags: boolean;
+  estimatedSeconds?: number;
 }
 
 function countXWeightedLength(text: string): number {
@@ -198,6 +210,8 @@ export function measurePlatformText(text: string, platformId: SocialPlatformId):
   }
 
   const count = spec.emojiWeight === 2 ? countXWeightedLength(value) : Array.from(value).length;
+  const wordCount = value.trim() ? value.trim().split(/\s+/).length : 0;
+  const estimatedSeconds = spec.isPhone ? Math.max(0, Math.round((wordCount / 135) * 60)) : undefined;
   return {
     count,
     limit: spec.maxChars,
@@ -208,6 +222,7 @@ export function measurePlatformText(text: string, platformId: SocialPlatformId):
     segments: 1,
     hashtagCount,
     tooManyHashtags: Boolean(spec.maxHashtags && hashtagCount > spec.maxHashtags),
+    estimatedSeconds,
   };
 }
 

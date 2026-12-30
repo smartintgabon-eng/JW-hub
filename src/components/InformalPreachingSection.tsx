@@ -99,9 +99,22 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
         return t('infPlatHintLinkedin');
       case 'sms':
         return t('infPlatHintSms');
+      case 'phone':
+        return t('infPlatHintPhone');
       default:
         return '';
     }
+  };
+
+  const getPlatformDisplayName = (spec: { id: SocialPlatformId; name: string }): string =>
+    spec.id === 'phone' ? t('infPhoneName') : spec.name;
+
+  const formatEstimatedDuration = (seconds?: number): string => {
+    if (!seconds || seconds <= 0) return '0 s';
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    if (mins <= 0) return `${secs} s`;
+    return `${mins} min ${secs.toString().padStart(2, '0')}`;
   };
 
   const canGenerate =
@@ -216,8 +229,8 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
         document.body.removeChild(a);
         setShareFeedback(
           copiedOk
-            ? t('infShareOpenedAndCopied', { platform: selectedSpec.name })
-            : t('infShareOpened', { platform: selectedSpec.name })
+            ? t('infShareOpenedAndCopied', { platform: getPlatformDisplayName(selectedSpec) })
+            : t('infShareOpened', { platform: getPlatformDisplayName(selectedSpec) })
         );
         return;
       } catch {
@@ -227,7 +240,7 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
 
     setShareFeedback(
       copiedOk
-        ? t('infShareCopiedFallback', { platform: selectedSpec.name })
+        ? t('infShareCopiedFallback', { platform: getPlatformDisplayName(selectedSpec) })
         : t('infCopyFailed')
     );
   };
@@ -250,7 +263,7 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
     onSaveToHistory({
       id: Date.now().toString(),
       type: 'PREDICATION',
-      title: `${selectedSpec.name} — ${labelTopic}`,
+      title: `${getPlatformDisplayName(selectedSpec)} — ${labelTopic}`,
       date: safeDate,
       timestamp: Date.now(),
       content: generatedMessage,
@@ -293,9 +306,10 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
         <label className="text-[10px] font-black uppercase opacity-50 tracking-[0.2em] block">
           {t('infChoosePlatform')}
         </label>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
           {SOCIAL_PLATFORMS.map((spec) => {
             const active = platform === spec.id;
+            const displayName = getPlatformDisplayName(spec);
             return (
               <button
                 key={spec.id}
@@ -311,9 +325,9 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 w-full">
-                  <span className="font-black text-sm tracking-tight">{spec.name}</span>
+                  <span className="font-black text-sm tracking-tight">{displayName}</span>
                   <span
-                    className={`text-[10px] font-black px-1.5 py-0.5 rounded-md ${
+                    className={`text-[10px] font-black px-1.5 py-0.5 rounded-md shrink-0 ${
                       active ? 'bg-black/20' : spec.accentClass
                     }`}
                   >
@@ -323,7 +337,9 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
                 <span className={`text-[11px] font-bold leading-snug ${active ? 'opacity-90' : 'opacity-55'}`}>
                   {spec.isSms
                     ? t('infSmsLimitShort')
-                    : t('infMaxCharsShort', { count: spec.maxChars.toLocaleString(language) })}
+                    : spec.isPhone
+                      ? t('infPhoneLimitShort')
+                      : t('infMaxCharsShort', { count: spec.maxChars.toLocaleString(language) })}
                 </span>
                 <span className={`text-[10px] leading-tight ${active ? 'opacity-80' : 'opacity-40'}`}>
                   {getPlatformHint(spec.id)}
@@ -426,12 +442,17 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
         <div className="space-y-4 pt-6 border-t border-white/10 animate-in fade-in slide-in-from-bottom-2 duration-300">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <span className="text-xs font-black uppercase tracking-wider text-[var(--btn-color)]">
-              {t('infReadyForPlatform', { platform: selectedSpec.name })}
+              {t('infReadyForPlatform', { platform: getPlatformDisplayName(selectedSpec) })}
             </span>
             <div className="flex items-center gap-2 text-xs font-bold flex-wrap">
               {selectedSpec.isSms && (
                 <span className="px-2 py-0.5 rounded-md bg-white/10 text-[11px]">
                   {metrics.encoding} • {t('infSmsSegments', { count: metrics.segments })}
+                </span>
+              )}
+              {selectedSpec.isPhone && metrics.estimatedSeconds !== undefined && (
+                <span className="px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-200 text-[11px]">
+                  {t('infPhoneDuration', { duration: formatEstimatedDuration(metrics.estimatedSeconds) })}
                 </span>
               )}
               <span
@@ -490,7 +511,7 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
               className="w-full py-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 font-black uppercase text-xs tracking-widest flex items-center justify-center gap-2 active:scale-95 transition-all"
             >
               <Share2 size={16} />
-              <span>{t('infShareBtn', { platform: selectedSpec.name })}</span>
+              <span>{t('infShareBtn', { platform: getPlatformDisplayName(selectedSpec) })}</span>
             </button>
           </div>
 

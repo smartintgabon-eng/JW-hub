@@ -474,6 +474,10 @@ export const FR_TRANSLATIONS = {
   infRegenerateBtn: 'Autre proposition',
   infSaveToHistory: "Enregistrer dans l'historique",
   infSavedToHistory: 'Enregistré',
+  infPhoneName: 'Appel téléphonique',
+  infPlatHintPhone: 'Script oral prêt à lire',
+  infPhoneLimitShort: '~1 min 30 à 2 min 30',
+  infPhoneDuration: 'Durée estimée : ~{duration}',
 };
 
 export const EN_TRANSLATIONS: TranslationDict = {
@@ -934,6 +938,10 @@ export const EN_TRANSLATIONS: TranslationDict = {
   infRegenerateBtn: 'Another suggestion',
   infSaveToHistory: 'Save to history',
   infSavedToHistory: 'Saved',
+  infPhoneName: 'Phone call',
+  infPlatHintPhone: 'Ready-to-read script',
+  infPhoneLimitShort: '~1m30 to 2m30 aloud',
+  infPhoneDuration: 'Est. duration: ~{duration}',
 };
 
 export const ES_TRANSLATIONS: TranslationDict = {
@@ -1394,6 +1402,10 @@ export const ES_TRANSLATIONS: TranslationDict = {
   infRegenerateBtn: 'Otra propuesta',
   infSaveToHistory: 'Guardar en el historial',
   infSavedToHistory: 'Guardado',
+  infPhoneName: 'Llamada telefónica',
+  infPlatHintPhone: 'Guion oral listo',
+  infPhoneLimitShort: '~1 min 30 a 2 min 30',
+  infPhoneDuration: 'Duración estimada: ~{duration}',
 };
 
 export const BASE_TRANSLATIONS: Record<'fr' | 'en' | 'es', TranslationDict> = {

@@ -95,6 +95,16 @@ const PLATFORM_CONFIG = {
     styleNote:
       'Ultra-concis (≤ 155 caractères, sans émoji). Privilégie une phrase chaleureuse avec un principe/verset biblique bref et une pensée d’espoir. Si la langue utilise peu d’accents, reste en alphabet simple.',
   },
+  phone: {
+    name: 'Appel téléphonique (texte oral prêt à lire)',
+    hardLimit: 2400,
+    targetMin: 850,
+    targetMax: 1650,
+    emojiWeight: 1,
+    isPhone: true,
+    styleNote:
+      'Script oral naturel, chaleureux, posé et fluide (~1 min 30 à 2 min 30 à voix haute), sans aucun émoji ni hashtag. Structure recommandée en paragraphes simples : salutation polie et respectueuse du temps de la personne, entrée en matière naturelle liée au sujet, courte explication bienveillante, lecture et commentaire simple d’un ou deux versets bibliques, brève citation célèbre si pertinente, puis conclusion ouverte laissant le choix de poursuivre ou de rappeler plus tard.',
+  },
 };
 
 const VALID_CRITERIA = new Set([
@@ -274,8 +284,8 @@ export function sanitizeInformalOutput(rawText, platformId) {
     text = text.replace(/[ \t]{2,}/g, ' ').trim();
   }
 
-  // Strip trailing hashtags/emojis on SMS if any slipped through
-  if (cfg.isSms) {
+  // Strip trailing hashtags/emojis on SMS or phone scripts if any slipped through
+  if (cfg.isSms || cfg.isPhone) {
     text = text.replace(/#[\p{L}\p{N}_]+/gu, '').replace(/\s{2,}/g, ' ').trim();
   }
 
