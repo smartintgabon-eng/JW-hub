@@ -40,104 +40,140 @@ const PLATFORM_CONFIG = {
   whatsapp: {
     name: 'WhatsApp (statut texte)',
     hardLimit: 700,
-    targetMin: 340,
-    targetMax: 630,
+    targetMin: 400,
+    targetMax: 650,
     minFloor: 90,
     emojiWeight: 1,
     allowQuote: false,
+    addressMode:
+      'Tutoiement naturel, proche et respectueux (comme un message envoyé à un ami ou un proche).',
+    closingRule:
+      'Termine si pertinent par une courte question directe (1 phrase), suivie de façon optionnelle d’une invitation simple et chaleureuse à écrire en privé pour en discuter.',
     styleNote:
-      'Statut texte clair et sobre, structuré en 2 à 3 courts paragraphes faciles à lire sur téléphone. Pas d’émoji forcé (0 ou 1 maximum si vraiment utile).',
+      'Statut texte concret et vivant en 2 à 3 courts paragraphes faciles à lire sur téléphone. Commence par un constat précis (style « fait 1, fait 2 : impact réel »). Pas d’émoji forcé (0 ou 1 maximum si vraiment naturel).',
   },
   facebook: {
     name: 'Facebook (publication)',
     hardLimit: 63206,
-    targetMin: 550,
-    targetMax: 1200,
+    targetMin: 680,
+    targetMax: 1320,
     minFloor: 150,
     emojiWeight: 1,
     allowQuote: true,
+    addressMode:
+      'Vouvoiement simple, chaleureux et respectueux (accessible à tous vos contacts).',
+    closingRule:
+      'Termine de façon optionnelle par une question ouverte liée au sujet, et éventuellement une invitation sobre à échanger par message privé si quelqu’un souhaite poser une question.',
     styleNote:
-      'Publication posée et agréable à lire. Les deux premières phrases doivent poser clairement le sujet concret avant la coupure « Voir plus » (~477 caractères). Développe ensuite une explication calme et logique avec un ou deux versets bibliques expliqués simplement et une conclusion ouverte.',
+      'Publication structurée et agréable à lire. Les deux premières phrases posent immédiatement le fait concret et la question centrale avant la coupure « Voir plus » (~477 caractères). Développe ensuite la cause profonde avec un ou deux courts versets bibliques intégrés naturellement, puis des repères pratiques concrets si le sujet s’y prête.',
   },
   instagram: {
     name: 'Instagram (légende)',
     hardLimit: 2200,
-    targetMin: 450,
-    targetMax: 1150,
+    targetMin: 550,
+    targetMax: 1280,
     minFloor: 120,
     emojiWeight: 1,
     maxHashtags: 5,
     allowQuote: true,
+    addressMode:
+      'Tutoiement direct, humain et crédible (proche du lecteur sans familiarité excessive).',
+    closingRule:
+      'Termine par une courte question personnelle si elle apporte du sens, et éventuellement une phrase simple invitant à écrire en message privé (optionnel).',
     styleNote:
-      'Première phrase concrète et directe (visible dans les 120 premiers caractères), paragraphes courts et sobres, ton humain et crédible. Hashtags facultatifs (0 à 3 sobres recommandés, jamais plus de 5).',
+      'Accroche concrète et rythmée dès les 125 premiers caractères, paragraphes courts et aérés, conseils concrets applicables tout de suite quand le sujet s’y prête. Hashtags facultatifs (0 à 3 sobres maximum, jamais plus de 5).',
   },
   x: {
     name: 'X (post standard)',
     hardLimit: 280,
-    targetMin: 165,
+    targetMin: 180,
     targetMax: 262,
     minFloor: 75,
     emojiWeight: 2,
     allowQuote: false,
+    addressMode:
+      'Ton direct, sobre et neutre (formulation universelle ou vouvoiement discret si nécessaire).',
+    closingRule:
+      'Clôture facultative : aucune invitation à écrire en privé sauf si cela tient très naturellement ; privilégie une pensée nette et complète.',
     styleNote:
-      'Message net, crédible et précis (strictement ≤ 262 caractères pondérés, les émojis comptant pour 2). Une observation concrète, un verset biblique juste et une conclusion simple. Aucun slogan ni remplissage.',
+      'Message percutant, factuel et précis (strictement ≤ 262 caractères pondérés, les émojis comptant pour 2). Un constat réel, un verset court intégré naturellement et une idée pratique ou apaisante.',
   },
   telegram: {
     name: 'Telegram (message)',
     hardLimit: 4096,
-    targetMin: 650,
-    targetMax: 1550,
+    targetMin: 800,
+    targetMax: 1680,
     minFloor: 160,
     emojiWeight: 1,
     allowQuote: true,
+    addressMode:
+      'Vouvoiement clair, calme et respectueux (comme un court article de lecture agréable).',
+    closingRule:
+      'Termine de façon optionnelle par une question réfléchie ou une invitation discrète à répondre pour poursuivre l’échange.',
     styleNote:
-      'Texte structuré à la manière d’un court article de la rubrique « Questions bibliques » ou « Divers » : constat factuel, explication mesurée, verset(s) biblique(s) exacts expliqués simplement, et réflexion finale calme.',
+      'Texte structuré en 3 ou 4 courts paragraphes fluides, à la manière des articles « Questions bibliques » et « Divers » (sans sous-titres méta ni Markdown) : fait concret, cause profonde éclairée par la Bible, verset(s) court(s) intégré(s) naturellement, et mesures pratiques concrètes.',
   },
   threads: {
     name: 'Threads (publication)',
     hardLimit: 500,
-    targetMin: 250,
-    targetMax: 465,
+    targetMin: 280,
+    targetMax: 470,
     minFloor: 100,
     emojiWeight: 1,
     allowQuote: false,
+    addressMode:
+      'Tutoiement naturel et réfléchi (comme une pensée partagée sincèrement).',
+    closingRule:
+      'Question courte et optionnelle en fin de message ; pas d’appel insistant à écrire en privé.',
     styleNote:
-      'Remarque simple, réfléchie et naturelle (≤ 465 caractères), comme une pensée partagée posément : un constat réel, un éclairage biblique précis et une phrase de fin mesurée.',
+      'Remarque directe, concrète et rythmée (≤ 470 caractères) : accroche factuelle, un éclairage biblique précis avec un verset court intégré naturellement, puis une idée utile pour le quotidien.',
   },
   linkedin: {
     name: 'LinkedIn (publication)',
     hardLimit: 3000,
-    targetMin: 550,
-    targetMax: 1350,
+    targetMin: 650,
+    targetMax: 1420,
     minFloor: 160,
     emojiWeight: 1,
     allowQuote: true,
+    addressMode:
+      'Vouvoiement sobre, adulte, professionnel et respectueux (adapté à des collègues et lecteurs exigeants).',
+    closingRule:
+      'Question de réflexion sobre et facultative. Pas d’invitation familière à « venir écrire en privé ».',
     styleNote:
-      'Ton sobre, adulte, réfléchi et respectueux, adapté à des collègues ou lecteurs exigeants. Ouverture concrète dans les 140 premiers caractères, analyse équilibrée, référence biblique présentée comme source de sagesse pratique et conclusion mesurée.',
+      'Ouverture factuelle nette dans les 140 premiers caractères. Analyse équilibrée entre constat réel, sagesse biblique présentée avec tact (verset court intégré naturellement) et repères pratiques pour prendre de bonnes décisions.',
   },
   sms: {
     name: 'SMS (message texte)',
     hardLimit: 160,
-    targetMin: 90,
+    targetMin: 95,
     targetMax: 152,
     minFloor: 55,
     emojiWeight: 1,
     isSms: true,
     allowQuote: false,
+    addressMode:
+      'Tutoiement simple, chaleureux et proche (comme un texto sincère envoyé à quelqu’un qu’on apprécie).',
+    closingRule:
+      'Optionnelle : termine simplement sur l’idée utile ou une très courte question si la place le permet.',
     styleNote:
-      'Message direct, humain et chaleureux (≤ 152 caractères, sans émoji ni hashtag). Une pensée simple appuyée sur un verset bref ou un principe biblique exact.',
+      'Message ultra-direct et humain (≤ 152 caractères, sans émoji ni hashtag). Un constat concret et un principe ou verset biblique bref.',
   },
   phone: {
     name: 'Appel téléphonique (texte oral prêt à lire)',
     hardLimit: 2400,
-    targetMin: 820,
-    targetMax: 1620,
+    targetMin: 880,
+    targetMax: 1680,
     minFloor: 260,
     emojiWeight: 1,
     isPhone: true,
     allowQuote: false,
+    addressMode:
+      'Vouvoiement poli, chaleureux et très naturel à l’oral (sans ton récité ni formules figées).',
+    closingRule:
+      'Termine par une proposition simple, polie et respectueuse du temps de la personne (reprendre l’échange plus tard si cela l’intéresse).',
     styleNote:
-      'Conversation téléphonique réaliste et naturelle (~1 min 30 à 2 min 30 à voix haute), sans émoji ni hashtag ni formule théâtrale. Salutation simple et polie qui respecte le temps de la personne, raison claire de l’appel, constat concret, un ou deux versets bibliques lus et commentés simplement, puis conclusion ouverte et respectueuse.',
+      'Conversation téléphonique réaliste (~1 min 30 à 2 min 30 à voix haute), sans émoji ni hashtag. Salutation polie, motif clair lié au sujet concret, éclairage biblique simple avec un ou deux versets courts lus et commentés naturellement, puis conseil pratique ou pensée d’espoir.',
   },
 };
 
@@ -382,7 +418,16 @@ function trimToSentenceBoundary(text, hardLimit, emojiWeight = 1) {
   return acc.trim();
 }
 
-export function sanitizeInformalOutput(rawText, platformId) {
+function applyFrenchPunctuation(text) {
+  let out = String(text || '');
+  // Space before ":" except between digits (preserves Bible references like 6:34 and times like 12:30)
+  out = out.replace(/([^\s\d]):(?=\s|$)/g, '$1 :');
+  // Space before ";", "!", "?" when glued to a preceding non-space character
+  out = out.replace(/([^\s;!?])([;!?])/g, '$1 $2');
+  return out;
+}
+
+export function sanitizeInformalOutput(rawText, platformId, language = 'fr') {
   const cfg = PLATFORM_CONFIG[platformId] || PLATFORM_CONFIG.whatsapp;
   let text = String(rawText || '').trim();
 
@@ -414,12 +459,39 @@ export function sanitizeInformalOutput(rawText, platformId) {
     ''
   );
 
+  // Remove residual cross-references to articles, videos, or magazines so text remains 100% standalone
+  text = text.replace(
+    /(?:^|\s)pour en savoir plus\b[^.!?\n]*\b(?:lisez|consultez|découvrez|regardez|voir)\b[^.!?\n]*[.!?]?/gi,
+    ''
+  );
+  text = text.replace(
+    /(?:^|\s)(?:lisez|consultez|regardez)\s+(?:l['’]|la\s+|le\s+|cet\s+|ce\s+)?(?:article|vidéo|video|revue|brochure|publication|magazine)\b[^.!?\n]*[.!?]?/gi,
+    ''
+  );
+  text = text.replace(
+    /(?:^|\s)(?:to learn more|for more information)\b[^.!?\n]*\b(?:read|watch|see)\b[^.!?\n]*[.!?]?/gi,
+    ''
+  );
+  text = text.replace(
+    /(?:^|\s)(?:para saber más|para más información)\b[^.!?\n]*\b(?:lea|vea|consulte)\b[^.!?\n]*[.!?]?/gi,
+    ''
+  );
+  text = text.replace(
+    /(?:^|\s)(?:découvrez\s+(?:ce\s+que\s+la\s+bible\s+enseigne|l['’]explication)[^.!?\n]*\b(?:revue|vidéo|video|article)\b[^.!?\n]*[.!?]?)/gi,
+    ''
+  );
+
   text = text
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/[ \t]+([.,!?;:])/g, '$1')
     .replace(/\n{3,}/g, '\n\n')
     .replace(/\(\s*\)/g, '')
+    .replace(/(^|\n)[ \t]+/g, '$1')
     .trim();
+
+  if (language === 'fr' && !cfg.isSms) {
+    text = applyFrenchPunctuation(text);
+  }
 
   if (cfg.maxHashtags) {
     let seenTags = 0;
@@ -713,13 +785,17 @@ ${cachedDossier ? `FAITS ET VERSETS VÉRIFIÉS DU MÊME SUJET (reste strictement
 MISSION :
 ${directionInstruction}
 
-STYLE ÉDITORIAL :
-Conserve exactement le ton sobre, clair, posé et naturel des articles « Questions bibliques » et « Divers » de jw.org.
+STYLE ÉDITORIAL ET STRUCTURE :
+- Registre : ${platformCfg.addressMode}
+- Conserve l’accroche concrète, la progression claire (fait réel → éclairage biblique avec verset court intégré naturellement → repères pratiques concrets si présents).
+- Clôture : ${platformCfg.closingRule}
+- En français, respecte l’espace avant « : », « ; », « ! » et « ? » (sans espace dans les références bibliques comme 6:34).
 ${BANNED_STYLE_NOTES}
 
 INTERDICTIONS ABSOLUES :
 - Aucun lien, aucune URL, aucun « jw.org » / « wol.jw.org ».
-- Aucune image, aucune vidéo, aucun Markdown.
+- Aucune mention de vidéo, d’image, de revue ni de titre d’article à consulter ailleurs.
+- Aucun Markdown.
 - Renvoie UNIQUEMENT le texte ajusté prêt à copier-coller, sans commentaire ni guillemets englobants.`;
 
       const adjRes = await callFastResilient(ai, modelHealth, adjustPrompt, {
@@ -735,7 +811,7 @@ INTERDICTIONS ABSOLUES :
         });
       }
 
-      const sanitized = sanitizeInformalOutput(adjRes.text, platformId);
+      const sanitized = sanitizeInformalOutput(adjRes.text, platformId, userLanguage);
       return res.status(200).json({
         ok: true,
         message: sanitized,
@@ -850,11 +926,11 @@ SOURCES OFFICIELLES À CONSULTER EN PRIORITÉ :
 - Actualité Google sur le fait ou le thème demandé (si actualité, pays ou événement).
 
 Renvoie UNIQUEMENT un dossier de notes concis et factuel (aucun lien URL, aucun Markdown décoratif) :
-1. ANGLE CONCRET : Le fait précis ou la question humaine vérifiée à traiter (pas de généralité creuse).
-2. IDÉES DES ARTICLES OFFICIELS (Divers / Questions bibliques / WOL) : 2 à 3 idées concrètes et sobres.
-3. VERSETS BIBLIQUES VÉRIFIÉS : 1 à 2 versets pertinents avec référence exacte et sens/texte fidèle.
-4. CITATION NON BIBLIQUE (RARE, facultatif) : UNIQUEMENT si vérifiée à 100 % mot pour mot avec auteur exact ; sinon écris strictement : AUCUNE.
-5. TON DE RÉFÉRENCE : 1 courte phrase sur la manière sobre dont le sujet est abordé.`;
+1. ACCROCHE ET FAIT CONCRET : 1 fait réel précis, vérifié et parlant pour le quotidien (jamais une généralité creuse).
+2. CAUSE PROFONDE / IDÉES DES ARTICLES OFFICIELS (Divers / Questions bibliques / WOL) : 2 à 3 idées concrètes sur le pourquoi du sujet ou l’espérance biblique correspondante.
+3. VERSETS BIBLIQUES VÉRIFIÉS : 1 à 2 versets pertinents avec référence exacte ET un très court extrait fidèle (quelques mots exacts faciles à intégrer naturellement dans une phrase).
+4. CONSEILS PRATIQUES CONCRETS : 2 à 3 gestes ou repères simples et réalistes liés au sujet (si le sujet s’y prête ; ex. prudence, prévention, décision réfléchie).
+5. CITATION NON BIBLIQUE (RARE, facultatif) : UNIQUEMENT si vérifiée à 100 % mot pour mot avec auteur/source exacte ; sinon écris strictement : AUCUNE.`;
 
     const googleResearchPromise = callFastResilient(ai, modelHealth, researchPrompt, {
       tools: [{ googleSearch: {} }],
@@ -908,26 +984,29 @@ DATE : ${today}
 LANGUE CIBLE : ${langMeta.instructionName}
 ${langDirective}
 
-MODÈLE ÉDITORIAL EXACT À REPRODUIRE :
-Écris exactement dans le ton des articles des rubriques « La Bible et vous — Questions bibliques » et « Bibliothèque — Divers » de jw.org :
-- Phrases claires, simples, naturelles, posées et logiques.
-- Entrée en matière concrète liée à la vie réelle ou au fait vérifié.
-- Respect total envers tout lecteur (non chrétien, chrétien ou d’une autre religion).
-- Zéro exagération, zéro humour forcé, zéro mièvrerie, zéro style robotique.
+MODÈLE ÉDITORIAL ET RYTHME À REPRODUIRE :
+Inspire-toi de la clarté directe et du naturel des articles « Questions bibliques » et « Divers » de jw.org, adaptés en message personnel vivant et concret :
+1. ACCROCHE CONCRÈTE IMMÉDIATE : Ouvre directement par un fait précis, un contraste parlant ou une question concrète (ex. « Pannes d’avions, paiements bloqués : un seul bug peut toucher des millions de vies. »). Aucune phrase vague d’introduction.
+2. ÉCLAIRAGE BIBLIQUE PRÉCIS : Montre la cause profonde, le repère de sagesse ou l’espérance biblique liée au sujet. Intègre naturellement un ou deux versets courts et précis dans le fil des phrases (bref extrait fidèle + référence exacte).
+3. UTILITÉ PRATIQUE : Quand le dossier contient des mesures ou conseils concrets, intègre-les de façon fluide et directe (phrases courtes, utiles dès aujourd’hui).
+4. REGISTRE : ${platformCfg.addressMode}
+5. CLÔTURE : ${platformCfg.closingRule}
+6. Respect total envers tout lecteur (croyant, non croyant ou d’une autre conviction). Zéro exagération, zéro ton robotique, zéro mièvrerie.
 
 ${BANNED_STYLE_NOTES}
 
-DOSSIER DOCUMENTAIRE (utilise UNIQUEMENT ces faits, idées et versets — n’invente aucune statistique, aucune date ni citation) :
+DOSSIER DOCUMENTAIRE (utilise UNIQUEMENT ces faits, conseils et versets — n’invente aucune statistique, aucune date ni citation) :
 ${verifiedDossier || `Sujet demandé : ${criteriaText}. Appuie-toi uniquement sur des principes bibliques exacts et des constats quotidiens universels.`}
 
 CONSIGNES DE FORMAT :
 1. Longueur visée : entre **${platformCfg.targetMin} et ${platformCfg.targetMax} caractères** (jamais plus de **${platformCfg.hardLimit}**${platformCfg.emojiWeight === 2 ? ' en comptant chaque émoji pour 2' : ''}).
    ${platformCfg.styleNote}
 2. ${quoteRule}
-3. Versets bibliques : reprends uniquement les versets et le sens exact présents dans le dossier. Cite sobrement la référence.
-4. Interdictions absolues :
+3. Versets bibliques : intègre naturellement des extraits brefs et exacts présents dans le dossier avec leur référence sobre.
+4. Ponctuation française (si langue = français) : mets une espace avant « : », « ; », « ! » et « ? » (sans espace dans une référence biblique comme Matthieu 6:34).
+5. Interdictions absolues :
    - Aucun lien, aucune URL, aucun nom de domaine (« jw.org », « wol.jw.org », « http », « www »).
-   - Aucune image, aucune vidéo, aucune mention de média.
+   - Aucune mention de vidéo, d’image, de revue ni de titre d’article à lire ou regarder ailleurs (le message doit se suffire à lui-même).
    - Aucun formatage Markdown (pas de **, #, listes à astérisques, crochets).
    - Renvoie UNIQUEMENT le texte prêt à copier-coller, sans titre méta, sans guillemets englobants et sans introduction.`;
 
@@ -950,7 +1029,7 @@ CONSIGNES DE FORMAT :
 
     // Stage 3: Fact-check & anti-AI editorial polish (when budget allows)
     if (remainingMs() >= 8000) {
-      const verifyPrompt = `Tu relis et corriges ce texte de témoignage informel avant publication sur **${platformCfg.name}**.
+      const verifyPrompt = `Tu relis et perfectionnes ce texte de témoignage informel avant publication sur **${platformCfg.name}**.
 
 LANGUE : ${langMeta.instructionName}
 ${langDirective}
@@ -965,11 +1044,14 @@ ${verifiedDossier || '(Aucun fait chiffré externe : supprime toute statistique,
 
 LISTE DE CONTRÔLE :
 1. Supprime ou corrige toute citation célèbre non confirmée dans le dossier, toute date douteuse ou toute référence biblique imprécise.
-2. Réécris toute phrase artificielle, mécanique, pompeuse ou naïve pour un ton sobre, fluide et humain façon « Questions bibliques » / « Divers ».
-3. Élimine tout cliché :
+2. Vérifie que le texte a une accroche concrète, un verset court intégré naturellement et des repères pratiques quand le dossier le permet — pas de généralités creuses.
+3. Respecte le registre : ${platformCfg.addressMode} et la clôture : ${platformCfg.closingRule}
+4. Réécris toute phrase artificielle, mécanique, pompeuse ou naïve. Élimine tout cliché :
 ${BANNED_STYLE_NOTES}
-4. Reste entre **${platformCfg.targetMin} et ${platformCfg.targetMax} caractères** (limite absolue : **${platformCfg.hardLimit}**${platformCfg.emojiWeight === 2 ? ' avec émojis = 2' : ''}).
-5. Aucun lien, aucune URL, aucun « jw.org » / « wol.jw.org », aucune image, aucune vidéo, aucun Markdown.
+5. Supprime toute mention de vidéo, de revue, de lien ou d’article à consulter ailleurs.
+6. En français, respecte l’espace avant « : », « ; », « ! » et « ? » (sans espace dans les références bibliques comme 6:34).
+7. Reste entre **${platformCfg.targetMin} et ${platformCfg.targetMax} caractères** (limite absolue : **${platformCfg.hardLimit}**${platformCfg.emojiWeight === 2 ? ' avec émojis = 2' : ''}).
+8. Aucun lien, aucune URL, aucun « jw.org » / « wol.jw.org », aucun Markdown.
 Renvoie UNIQUEMENT le texte corrigé final.`;
 
       const verifyResult = await callFastResilient(ai, modelHealth, verifyPrompt, {
@@ -982,7 +1064,7 @@ Renvoie UNIQUEMENT le texte corrigé final.`;
       }
     }
 
-    const sanitized = sanitizeInformalOutput(finalRawText, platformId);
+    const sanitized = sanitizeInformalOutput(finalRawText, platformId, userLanguage);
     if (!sanitized) {
       return res.status(502).json({
         ok: false,
