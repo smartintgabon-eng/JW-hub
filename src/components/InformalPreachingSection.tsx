@@ -17,6 +17,8 @@ import {
   BookmarkPlus,
   ShieldCheck,
   X,
+  ArrowDown,
+  ArrowUp,
 } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext.tsx';
 import {
@@ -27,7 +29,11 @@ import {
   measurePlatformText,
   buildPlatformShareUrl,
 } from '../utils/socialPlatforms.ts';
-import { generateInformalMessage, InformalSourceTag } from '../services/informalService.ts';
+import {
+  generateInformalMessage,
+  InformalSourceTag,
+  InformalAdjustMode,
+} from '../services/informalService.ts';
 import { GeneratedStudy } from '../types.ts';
 
 interface InformalPreachingSectionProps {
@@ -46,8 +52,9 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
   const [topic, setTopic] = useState('');
 
   const [generatedMessage, setGeneratedMessage] = useState('');
+  const [dossierSummary, setDossierSummary] = useState('');
   const [loading, setLoading] = useState(false);
-  const [loadingPhase, setLoadingPhase] = useState<'research' | 'draft' | 'verify' | null>(null);
+  const [loadingPhase, setLoadingPhase] = useState<'research' | 'draft' | 'verify' | 'adjust' | null>(null);
   const [verificationPassed, setVerificationPassed] = useState(false);
   const [sourcesConsulted, setSourcesConsulted] = useState<InformalSourceTag[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -206,11 +213,65 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
       setGeneratedMessage(result.message);
       setVerificationPassed(Boolean(result.verificationPassed));
       setSourcesConsulted(Array.isArray(result.sourcesConsulted) ? result.sourcesConsulted : []);
+      setDossierSummary(typeof result.dossierSummary === 'string' ? result.dossierSummary : '');
     } catch (err: any) {
       if (err?.name === 'AbortError' || controller.signal.aborted) return;
       setError(err?.message || t('infGenError'));
     } finally {
       clearPhaseTimers();
+      if (!controller.signal.aborted) {
+        setLoading(false);
+        setLoadingPhase(null);
+      }
+    }
+  };
+
+  const handleAdjustLength = async (mode: InformalAdjustMode) => {
+    if (loading || !generatedMessage.trim()) return;
+
+    clearPhaseTimers();
+    if (abortRef.current) {
+      abortRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setLoading(true);
+    setLoadingPhase('adjust');
+    setError(null);
+    setCopied(false);
+    setShareFeedback(null);
+    setSavedNotice(false);
+
+    try {
+      const result = await generateInformalMessage(
+        {
+          platform,
+          criteria,
+          country: criteria === 'country_news' ? country.trim() : undefined,
+          topic: criteria === 'custom_topic' ? topic.trim() : undefined,
+          language,
+          adjustMode: mode,
+          currentMessage: generatedMessage,
+          cachedDossier: dossierSummary,
+          previousSources: sourcesConsulted,
+        },
+        controller.signal
+      );
+
+      if (controller.signal.aborted) return;
+      setGeneratedMessage(result.message);
+      setVerificationPassed(Boolean(result.verificationPassed));
+      if (Array.isArray(result.sourcesConsulted) && result.sourcesConsulted.length > 0) {
+        setSourcesConsulted(result.sourcesConsulted);
+      }
+      if (typeof result.dossierSummary === 'string' && result.dossierSummary) {
+        setDossierSummary(result.dossierSummary);
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || controller.signal.aborted) return;
+      setError(err?.message || t('infGenError'));
+    } finally {
       if (!controller.signal.aborted) {
         setLoading(false);
         setLoadingPhase(null);
@@ -485,11 +546,13 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
           {loading ? <Loader2 size={18} className="animate-spin" /> : <Sparkles size={18} />}
           <span>
             {loading
-              ? loadingPhase === 'verify'
-                ? t('infPhaseVerify')
-                : loadingPhase === 'draft'
-                  ? t('infPhaseDraft')
-                  : t('infPhaseResearch')
+              ? loadingPhase === 'adjust'
+                ? t('infAdjustingBtn')
+                : loadingPhase === 'verify'
+                  ? t('infPhaseVerify')
+                  : loadingPhase === 'draft'
+                    ? t('infPhaseDraft')
+                    : t('infPhaseResearch')
               : t('infGenerateBtn')}
           </span>
         </button>
@@ -610,15 +673,37 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <button
-              type="button"
-              onClick={handleGenerate}
-              disabled={loading}
-              className="px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-50"
-            >
-              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-              <span>{t('infRegenerateBtn')}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleGenerate}
+                disabled={loading}
+                className="px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-50"
+              >
+                <RefreshCw size={14} className={loading && loadingPhase !== 'adjust' ? 'animate-spin' : ''} />
+                <span>{t('infRegenerateBtn')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAdjustLength('shorter')}
+                disabled={loading || metrics.count <= (selectedSpec.isSms ? 65 : 120)}
+                title={metrics.count <= (selectedSpec.isSms ? 65 : 120) ? t('infTooShortHint') : undefined}
+                className="px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-40"
+              >
+                <ArrowDown size={14} />
+                <span>{t('infShorterBtn')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAdjustLength('longer')}
+                disabled={loading || metrics.count >= Math.floor(selectedSpec.hardLimit * 0.94)}
+                title={metrics.count >= Math.floor(selectedSpec.hardLimit * 0.94) ? t('infAtMaxLengthHint') : undefined}
+                className="px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-40"
+              >
+                <ArrowUp size={14} />
+                <span>{t('infLongerBtn')}</span>
+              </button>
+            </div>
             {onSaveToHistory && (
               <button
                 type="button"

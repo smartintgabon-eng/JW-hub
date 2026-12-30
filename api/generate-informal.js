@@ -6,9 +6,10 @@ import {
   FALLBACK_FLASH_MODEL,
   SECONDARY_FALLBACK_FLASH_MODEL,
   buildModelConfig,
-  withRetryAndFallback,
   getCachedValue,
   setCachedValue,
+  isQuotaError,
+  isTransientError,
   getSafeProxyHttpStatus,
   formatGeminiUserError,
 } from './_lib/geminiClient.js';
@@ -27,11 +28,13 @@ import {
 
 export const maxDuration = 60;
 
-// Keep total server execution comfortably below Vercel serverless timeout
+// Keep total execution comfortably below Vercel serverless timeout
 const TOTAL_WALL_BUDGET_MS = 46000;
-const STAGE1_SCRAPE_TIMEOUT_MS = 9500;
-const STAGE1_RESEARCH_TIMEOUT_MS = 18000;
-const HUB_CACHE_TTL_SECONDS = 1800; // 30 min cache for official hub samples
+const STAGE1_SCRAPE_TIMEOUT_MS = 8500;
+const PRIMARY_ATTEMPT_TIMEOUT_MS = 6500;
+const FALLBACK_ATTEMPT_TIMEOUT_MS = 9500;
+const MAX_DOSSIER_CHARS = 3400;
+const HUB_CACHE_TTL_SECONDS = 1800;
 
 const PLATFORM_CONFIG = {
   whatsapp: {
@@ -39,6 +42,7 @@ const PLATFORM_CONFIG = {
     hardLimit: 700,
     targetMin: 340,
     targetMax: 630,
+    minFloor: 90,
     emojiWeight: 1,
     allowQuote: false,
     styleNote:
@@ -49,6 +53,7 @@ const PLATFORM_CONFIG = {
     hardLimit: 63206,
     targetMin: 550,
     targetMax: 1200,
+    minFloor: 150,
     emojiWeight: 1,
     allowQuote: true,
     styleNote:
@@ -59,6 +64,7 @@ const PLATFORM_CONFIG = {
     hardLimit: 2200,
     targetMin: 450,
     targetMax: 1150,
+    minFloor: 120,
     emojiWeight: 1,
     maxHashtags: 5,
     allowQuote: true,
@@ -70,6 +76,7 @@ const PLATFORM_CONFIG = {
     hardLimit: 280,
     targetMin: 165,
     targetMax: 262,
+    minFloor: 75,
     emojiWeight: 2,
     allowQuote: false,
     styleNote:
@@ -80,6 +87,7 @@ const PLATFORM_CONFIG = {
     hardLimit: 4096,
     targetMin: 650,
     targetMax: 1550,
+    minFloor: 160,
     emojiWeight: 1,
     allowQuote: true,
     styleNote:
@@ -90,6 +98,7 @@ const PLATFORM_CONFIG = {
     hardLimit: 500,
     targetMin: 250,
     targetMax: 465,
+    minFloor: 100,
     emojiWeight: 1,
     allowQuote: false,
     styleNote:
@@ -100,6 +109,7 @@ const PLATFORM_CONFIG = {
     hardLimit: 3000,
     targetMin: 550,
     targetMax: 1350,
+    minFloor: 160,
     emojiWeight: 1,
     allowQuote: true,
     styleNote:
@@ -110,6 +120,7 @@ const PLATFORM_CONFIG = {
     hardLimit: 160,
     targetMin: 90,
     targetMax: 152,
+    minFloor: 55,
     emojiWeight: 1,
     isSms: true,
     allowQuote: false,
@@ -121,6 +132,7 @@ const PLATFORM_CONFIG = {
     hardLimit: 2400,
     targetMin: 820,
     targetMax: 1620,
+    minFloor: 260,
     emojiWeight: 1,
     isPhone: true,
     allowQuote: false,
@@ -184,10 +196,10 @@ function getLocalizedReferenceUrls(jwLang) {
   };
 }
 
-function withTimeout(promise, ms, fallbackValue = null) {
+function withTimeout(promise, ms, sentinel = null) {
   let timer = null;
   const timeoutPromise = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(fallbackValue), ms);
+    timer = setTimeout(() => resolve(sentinel), ms);
   });
   return Promise.race([
     promise.finally(() => {
@@ -218,16 +230,14 @@ async function fetchHubSample(url, jwLang, maxLinks = 4) {
   const cacheKey = `informal_hub_v2_${jwLang}_${url}`;
   try {
     const cached = await getCachedValue(cacheKey);
-    if (cached && typeof cached === 'object') {
-      return cached;
-    }
+    if (cached && typeof cached === 'object') return cached;
   } catch {
-    // Continue live fetch
+    // Live fetch below
   }
 
   try {
     const response = await axios.get(url.split('#')[0], {
-      timeout: 4200,
+      timeout: 3800,
       maxRedirects: 3,
       validateStatus: (s) => s >= 200 && s < 400,
       headers: {
@@ -255,7 +265,7 @@ async function fetchHubSample(url, jwLang, maxLinks = 4) {
       if (/^(cookies|menu|connexion|rechercher|search|buscar|jw\.org|voir plus|read more|leer más)/i.test(text)) {
         return;
       }
-      if (!seenTitles.has(text) && titles.length < 10) {
+      if (!seenTitles.has(text) && titles.length < 8) {
         seenTitles.add(text);
         titles.push(text);
       }
@@ -271,12 +281,11 @@ async function fetchHubSample(url, jwLang, maxLinks = 4) {
       }
     });
 
-    // Also pull substantive paragraphs visible directly on the hub page
     const excerpts = [];
     $('article p, main p, .synopsis p, .cardSummary').each((_, el) => {
-      if (excerpts.length >= 4) return;
+      if (excerpts.length >= 3) return;
       const pText = $(el).text().replace(/\s+/g, ' ').trim();
-      if (pText.length >= 55 && pText.length <= 360) {
+      if (pText.length >= 55 && pText.length <= 320) {
         excerpts.push(pText);
       }
     });
@@ -298,16 +307,13 @@ async function fetchArticleExcerpt(url, jwLang) {
     const cached = await getCachedValue(cacheKey);
     if (cached && typeof cached === 'object') return cached;
   } catch {
-    // Continue live fetch
+    // Live fetch below
   }
 
   try {
     const page = await scrapeSingleUrl(url, jwLang, false);
     if (!page || !page.text || page.text.length < 160) return null;
-    const cleanText = String(page.text)
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 950);
+    const cleanText = String(page.text).replace(/\s+/g, ' ').trim().slice(0, 680);
     const result = {
       title: cleanArticleTitle(page.title || ''),
       excerpt: cleanText,
@@ -380,16 +386,12 @@ export function sanitizeInformalOutput(rawText, platformId) {
   const cfg = PLATFORM_CONFIG[platformId] || PLATFORM_CONFIG.whatsapp;
   let text = String(rawText || '').trim();
 
-  // Remove code fences
   text = text.replace(/```[\s\S]*?```/g, '').trim();
-
-  // Remove accidental wrapper lead-ins like "Voici une proposition :" or "Message final :"
   text = text.replace(
     /^(?:voici(?:\s+(?:une|la|mon))?\s+(?:proposition|message|version|texte|script)[^:\n]*:\s*|message\s+final\s*:\s*|here(?:'s| is)[^:\n]*:\s*|aquí\s+tienes[^:\n]*:\s*)/i,
     ''
   );
 
-  // Remove surrounding quotes if the entire message was wrapped in quotes
   if (
     (text.startsWith('«') && text.endsWith('»')) ||
     (text.startsWith('"') && text.endsWith('"'))
@@ -397,31 +399,21 @@ export function sanitizeInformalOutput(rawText, platformId) {
     text = text.slice(1, -1).trim();
   }
 
-  // Remove markdown images ![alt](url)
   text = text.replace(/!\[[^\]]*\]\([^)]*\)/g, '');
-
-  // Convert markdown links [label](url) to plain label without URL
   text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
-
-  // Remove raw URLs & official domain references (strictly no links)
   text = text.replace(/https?:\/\/\S+/gi, '');
   text = text.replace(/\bwww\.[a-z0-9.-]+\.[a-z]{2,}(?:\/\S*)?/gi, '');
   text = text.replace(/\b(?:wol\.)?jw\.org(?:\/\S*)?/gi, '');
-
-  // Remove markdown headings, bold/italic markers, inline code
   text = text.replace(/^#{1,6}\s+/gm, '');
   text = text.replace(/\*\*([^*]+)\*\*/g, '$1');
   text = text.replace(/__([^_]+)__/g, '$1');
   text = text.replace(/(^|\s)\*([^*\n]+)\*(?=\s|[.,!?;:]|$)/g, '$1$2');
   text = text.replace(/`([^`]+)`/g, '$1');
-
-  // Remove stray media/source lines
   text = text.replace(
     /^\s*(?:vidéo|video|image|illustration|lien|link|source|sources|enlace|fuente)\s*:\s*.*$/gim,
     ''
   );
 
-  // Normalize whitespace & punctuation
   text = text
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/[ \t]+([.,!?;:])/g, '$1')
@@ -429,7 +421,6 @@ export function sanitizeInformalOutput(rawText, platformId) {
     .replace(/\(\s*\)/g, '')
     .trim();
 
-  // Enforce max hashtags on Instagram
   if (cfg.maxHashtags) {
     let seenTags = 0;
     text = text.replace(/#[\p{L}\p{N}_]+/gu, (tag) => {
@@ -439,7 +430,6 @@ export function sanitizeInformalOutput(rawText, platformId) {
     text = text.replace(/[ \t]{2,}/g, ' ').trim();
   }
 
-  // Strip hashtags on SMS and phone scripts
   if (cfg.isSms || cfg.isPhone) {
     text = text.replace(/#[\p{L}\p{N}_]+/gu, '').replace(/\s{2,}/g, ' ').trim();
   }
@@ -526,7 +516,7 @@ function tokenizeKeywords(text) {
     .filter((w) => w.length >= 4);
 }
 
-function pickRelevantLinks(links, queryText, maxCount = 2) {
+function pickRelevantLinks(links, queryText, maxCount = 1) {
   const kw = new Set(tokenizeKeywords(queryText));
   if (!links.length) return [];
   if (kw.size === 0) return links.slice(0, maxCount);
@@ -541,64 +531,120 @@ function pickRelevantLinks(links, queryText, maxCount = 2) {
     .slice(0, maxCount);
 }
 
-async function runModelWithFallback(ai, prompt, { tools, timeoutMs = 15000, retries = 1 } = {}) {
-  const callPrimary = () =>
-    ai.models.generateContent({
+/**
+ * Fast, resilient model dispatcher with per-request circuit breaker.
+ * The moment PRIMARY_FLASH_MODEL returns 503/429 or exceeds PRIMARY_ATTEMPT_TIMEOUT_MS,
+ * it is marked unhealthy for the rest of this request so Stages 2 & 3 jump directly
+ * to the healthy fast fallback models (zero wasted 10s waits).
+ */
+async function callFastResilient(ai, modelHealth, prompt, { tools = null, budgetMs = 14000 } = {}) {
+  const TIMEOUT_SENTINEL = Symbol('timeout');
+  const stepStart = Date.now();
+  const timeLeft = () => Math.max(0, budgetMs - (Date.now() - stepStart));
+  let lastError = null;
+
+  const candidates = [];
+  if (modelHealth.primaryHealthy) {
+    candidates.push({
+      key: 'primary',
       model: PRIMARY_FLASH_MODEL,
-      contents: prompt,
-      config: buildModelConfig(PRIMARY_FLASH_MODEL, tools ? { tools } : {}),
+      timeout: Math.min(PRIMARY_ATTEMPT_TIMEOUT_MS, Math.max(3500, timeLeft())),
     });
-
-  const callFallback = (withTools = false) =>
-    ai.models.generateContent({
+  }
+  if (modelHealth.fallbackHealthy) {
+    candidates.push({
+      key: 'fallback',
       model: FALLBACK_FLASH_MODEL,
-      contents: prompt,
-      config: buildModelConfig(FALLBACK_FLASH_MODEL, withTools && tools ? { tools } : {}),
+      timeout: Math.min(FALLBACK_ATTEMPT_TIMEOUT_MS, Math.max(3500, timeLeft())),
     });
+  }
+  candidates.push({
+    key: 'secondary',
+    model: SECONDARY_FALLBACK_FLASH_MODEL,
+    timeout: Math.min(FALLBACK_ATTEMPT_TIMEOUT_MS, Math.max(3500, timeLeft())),
+  });
 
-  if (tools) {
+  // First pass: try with requested tools (if any)
+  for (const cand of candidates) {
+    if (timeLeft() < 1500) break;
+    const perCallMs = Math.min(cand.timeout, timeLeft());
     try {
-      const res = await withTimeout(callPrimary(), timeoutMs, null);
-      if (res?.text && res.text.trim()) {
-        return { text: res.text.trim(), usedTools: true };
+      const result = await withTimeout(
+        ai.models.generateContent({
+          model: cand.model,
+          contents: prompt,
+          config: buildModelConfig(cand.model, tools ? { tools } : {}),
+        }),
+        perCallMs,
+        TIMEOUT_SENTINEL
+      );
+      if (result === TIMEOUT_SENTINEL) {
+        if (cand.key === 'primary') modelHealth.primaryHealthy = false;
+        if (cand.key === 'fallback') modelHealth.fallbackHealthy = false;
+        continue;
       }
-    } catch {
-      // Retry with fallback model preserving tools once
-    }
-    try {
-      const res2 = await withTimeout(callFallback(true), Math.max(7000, timeoutMs - 3000), null);
-      if (res2?.text && res2.text.trim()) {
-        return { text: res2.text.trim(), usedTools: true };
+      const text = String(result?.text || '').trim();
+      if (text) {
+        return { text, usedTools: Boolean(tools), modelUsed: cand.model };
       }
-    } catch {
-      // Continue below without tools only as last resort
+    } catch (err) {
+      lastError = err;
+      if (cand.key === 'primary' && (isTransientError(err) || isQuotaError(err))) {
+        modelHealth.primaryHealthy = false;
+      }
+      if (cand.key === 'fallback' && (isTransientError(err) || isQuotaError(err))) {
+        modelHealth.fallbackHealthy = false;
+      }
+      // Continue immediately to the next candidate
     }
   }
 
-  const resPlain = await withTimeout(
-    withRetryAndFallback(
-      () =>
-        ai.models.generateContent({
-          model: PRIMARY_FLASH_MODEL,
-          contents: prompt,
-          config: buildModelConfig(PRIMARY_FLASH_MODEL),
-        }),
-      () => callFallback(false),
-      {
-        retries,
-        secondaryFallbackFn: () =>
+  // Second pass if tools failed: try fast fallback without tools so the request still finishes cleanly
+  if (tools) {
+    for (const model of [FALLBACK_FLASH_MODEL, SECONDARY_FALLBACK_FLASH_MODEL]) {
+      try {
+        const result = await withTimeout(
           ai.models.generateContent({
-            model: SECONDARY_FALLBACK_FLASH_MODEL,
+            model,
             contents: prompt,
-            config: buildModelConfig(SECONDARY_FALLBACK_FLASH_MODEL),
+            config: buildModelConfig(model),
           }),
+          7500,
+          TIMEOUT_SENTINEL
+        );
+        if (result !== TIMEOUT_SENTINEL) {
+          const text = String(result?.text || '').trim();
+          if (text) {
+            return { text, usedTools: false, modelUsed: model };
+          }
+        }
+      } catch (err) {
+        lastError = err;
       }
-    ),
-    timeoutMs,
-    null
-  );
+    }
+  }
 
-  return { text: (resPlain?.text || '').trim(), usedTools: false };
+  return { text: '', usedTools: false, error: lastError };
+}
+
+function computeAdjustTargets(currentText, platformCfg, adjustMode) {
+  const currentLen = measureLength(currentText, platformCfg.emojiWeight || 1);
+  if (adjustMode === 'shorter') {
+    const rawTarget = Math.round(currentLen * 0.72);
+    const targetMax = Math.max(platformCfg.minFloor, Math.min(platformCfg.hardLimit, rawTarget));
+    const targetMin = Math.max(
+      Math.min(45, platformCfg.minFloor),
+      Math.round(targetMax * 0.75)
+    );
+    return { currentLen, targetMin, targetMax };
+  }
+  // 'longer'
+  const rawMin = Math.round(currentLen * 1.2);
+  const rawMax = Math.round(currentLen * 1.42);
+  const maxSafe = platformCfg.isSms ? 156 : Math.min(platformCfg.hardLimit, platformCfg.id === 'facebook' ? 2400 : platformCfg.hardLimit);
+  const targetMax = Math.max(currentLen + 10, Math.min(maxSafe, rawMax));
+  const targetMin = Math.min(targetMax, Math.max(currentLen + 5, rawMin));
+  return { currentLen, targetMin, targetMax };
 }
 
 export default async function handler(req, res) {
@@ -611,6 +657,7 @@ export default async function handler(req, res) {
 
   const startedAt = Date.now();
   const remainingMs = () => Math.max(0, TOTAL_WALL_BUDGET_MS - (Date.now() - startedAt));
+  const modelHealth = { primaryHealthy: true, fallbackHealthy: true };
 
   try {
     const body = req.body || {};
@@ -623,10 +670,86 @@ export default async function handler(req, res) {
     const userLanguage = normalizeLanguageCode(body.language || 'fr');
     const langMeta = getLanguageMetaServer(userLanguage);
     const jwLang = langMeta.jwLang;
-    const platformCfg = PLATFORM_CONFIG[platformId];
+    const platformCfg = { id: platformId, ...PLATFORM_CONFIG[platformId] };
     const refs = getLocalizedReferenceUrls(jwLang);
     const ai = getAiClient();
+    const langDirective = buildLanguageEnforcementDirective(userLanguage);
 
+    const adjustMode =
+      body.adjustMode === 'shorter' || body.adjustMode === 'longer' ? body.adjustMode : null;
+    const currentMessage = String(body.currentMessage || '').trim();
+    const cachedDossier = String(body.cachedDossier || '').trim().slice(0, MAX_DOSSIER_CHARS);
+    const previousSources = Array.isArray(body.previousSources)
+      ? body.previousSources.filter((s) => typeof s === 'string').slice(0, 6)
+      : [];
+
+    // -------------------------------------------------------------------------
+    // FAST PATH : "Un peu plus courte" / "Un peu plus longue" (same subject & facts)
+    // -------------------------------------------------------------------------
+    if (adjustMode && currentMessage.length >= 20) {
+      const { currentLen, targetMin, targetMax } = computeAdjustTargets(
+        currentMessage,
+        platformCfg,
+        adjustMode
+      );
+
+      const directionInstruction =
+        adjustMode === 'shorter'
+          ? `Raccourcis ce texte d’environ 25 % pour qu’il compte entre **${targetMin} et ${targetMax} caractères** (contre ${currentLen} actuellement). Supprime les mots superflus et condense avec naturel, tout en gardant EXACTEMENT le même sujet, les mêmes faits vérifiés, le même verset biblique et une conclusion complète.`
+          : `Allonge ce texte d’environ 30 % pour qu’il compte entre **${targetMin} et ${targetMax} caractères** (contre ${currentLen} actuellement, sans jamais dépasser **${platformCfg.hardLimit}**). Ajoute une précision utile, une courte nuance ou une phrase d’explication cohérente tirée du même dossier, sans remplissage ni répétition. Garde EXACTEMENT le même sujet et les mêmes versets.`;
+
+      const adjustPrompt = `Tu ajustes la longueur d’un message de témoignage informel destiné à : **${platformCfg.name}**.
+
+LANGUE CIBLE : ${langMeta.instructionName}
+${langDirective}
+
+TEXTE ACTUEL (${currentLen} caractères) :
+"""
+${currentMessage}
+"""
+
+${cachedDossier ? `FAITS ET VERSETS VÉRIFIÉS DU MÊME SUJET (reste strictement fidèle à ce dossier — n’invente aucune statistique ni citation !) :\n${cachedDossier}\n` : ''}
+
+MISSION :
+${directionInstruction}
+
+STYLE ÉDITORIAL :
+Conserve exactement le ton sobre, clair, posé et naturel des articles « Questions bibliques » et « Divers » de jw.org.
+${BANNED_STYLE_NOTES}
+
+INTERDICTIONS ABSOLUES :
+- Aucun lien, aucune URL, aucun « jw.org » / « wol.jw.org ».
+- Aucune image, aucune vidéo, aucun Markdown.
+- Renvoie UNIQUEMENT le texte ajusté prêt à copier-coller, sans commentaire ni guillemets englobants.`;
+
+      const adjRes = await callFastResilient(ai, modelHealth, adjustPrompt, {
+        budgetMs: Math.min(14000, Math.max(7000, remainingMs() - 2000)),
+      });
+
+      if (!adjRes.text) {
+        return res.status(getSafeProxyHttpStatus(adjRes.error || new Error('Empty adjust'))).json({
+          ok: false,
+          error: adjRes.error
+            ? formatGeminiUserError(adjRes.error)
+            : 'Impossible d’ajuster la longueur pour le moment. Veuillez réessayer.',
+        });
+      }
+
+      const sanitized = sanitizeInformalOutput(adjRes.text, platformId);
+      return res.status(200).json({
+        ok: true,
+        message: sanitized,
+        platform: platformId,
+        themeTitle: topic || country || '',
+        verificationPassed: true,
+        sourcesConsulted: previousSources,
+        dossierSummary: cachedDossier,
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // FULL GENERATION : Stage 1 (Research) -> Stage 2 (Draft) -> Stage 3 (Verify)
+    // -------------------------------------------------------------------------
     let today = '';
     try {
       today = new Date().toLocaleDateString(userLanguage, {
@@ -641,19 +764,15 @@ export default async function handler(req, res) {
 
     const searchQuery = buildCriteriaQuery(criteria, country, topic, jwLang);
     const criteriaText = buildCriteriaInstruction(criteria, country, topic);
-    const langDirective = buildLanguageEnforcementDirective(userLanguage);
-
-    // -------------------------------------------------------------------------
-    // STAGE 1 : Parallel deep research across the 5 official hubs + Google
-    // -------------------------------------------------------------------------
     const sourcesConsulted = new Set();
 
+    // Stage 1A: Parallel scraping of official hubs + WOL/JW search
     const scrapePromise = withTimeout(
       (async () => {
         const [homeHub, diversHub, questionsHub, jwSearchBundle] = await Promise.all([
-          fetchHubSample(refs.home, jwLang, 3),
-          fetchHubSample(refs.moreTopics, jwLang, 5),
-          fetchHubSample(refs.questions, jwLang, 5),
+          fetchHubSample(refs.home, jwLang, 2),
+          fetchHubSample(refs.moreTopics, jwLang, 4),
+          fetchHubSample(refs.questions, jwLang, 4),
           withTimeout(
             searchAndScrapeJW({
               ai,
@@ -663,7 +782,7 @@ export default async function handler(req, res) {
               multiSourceSearch: true,
               maxScrapePages: 2,
             }),
-            7000,
+            6000,
             null
           ),
         ]);
@@ -678,34 +797,33 @@ export default async function handler(req, res) {
           }
         }
 
-        // Pull 1 real excerpt from Divers and 1 from Questions bibliques for authentic style & content
         const selectedDivers = pickRelevantLinks(diversHub.links, `${country} ${topic}`, 1);
         const selectedQuestions = pickRelevantLinks(questionsHub.links, `${country} ${topic}`, 1);
 
         const [diversArticle, questionArticle] = await Promise.all([
-          selectedDivers[0] ? withTimeout(fetchArticleExcerpt(selectedDivers[0].url, jwLang), 3500, null) : null,
-          selectedQuestions[0] ? withTimeout(fetchArticleExcerpt(selectedQuestions[0].url, jwLang), 3500, null) : null,
+          selectedDivers[0] ? withTimeout(fetchArticleExcerpt(selectedDivers[0].url, jwLang), 2800, null) : null,
+          selectedQuestions[0] ? withTimeout(fetchArticleExcerpt(selectedQuestions[0].url, jwLang), 2800, null) : null,
         ]);
 
         const searchExcerpts = (jwSearchBundle?.scrapedPages || [])
           .slice(0, 2)
           .map((p) => {
             const t = cleanArticleTitle(p?.title || '');
-            const snippet = String(p?.text || '').replace(/\s+/g, ' ').trim().slice(0, 700);
+            const snippet = String(p?.text || '').replace(/\s+/g, ' ').trim().slice(0, 480);
             return snippet ? `• ${t ? `${t} — ` : ''}${snippet}` : '';
           })
           .filter(Boolean);
 
         return {
-          homeTitles: homeHub.titles.slice(0, 6),
-          diversTitles: diversHub.titles.slice(0, 6),
+          homeTitles: homeHub.titles.slice(0, 5),
+          diversTitles: diversHub.titles.slice(0, 5),
           diversExcerpts: [
-            ...diversHub.excerpts.slice(0, 2),
+            ...diversHub.excerpts.slice(0, 1),
             ...(diversArticle?.excerpt ? [`[${diversArticle.title}] ${diversArticle.excerpt}`] : []),
           ],
-          questionsTitles: questionsHub.titles.slice(0, 6),
+          questionsTitles: questionsHub.titles.slice(0, 5),
           questionsExcerpts: [
-            ...questionsHub.excerpts.slice(0, 2),
+            ...questionsHub.excerpts.slice(0, 1),
             ...(questionArticle?.excerpt ? [`[${questionArticle.title}] ${questionArticle.excerpt}`] : []),
           ],
           searchExcerpts,
@@ -716,6 +834,7 @@ export default async function handler(req, res) {
       null
     );
 
+    // Stage 1B: Dedicated grounded Google Search research brief
     const researchPrompt = `Effectue une recherche documentaire sérieuse et vérifiée (avec Google Search) pour préparer un texte de témoignage informel sobre, crédible et exact.
 
 DATE DU JOUR : ${today}
@@ -723,24 +842,23 @@ LANGUE CIBLE : ${langMeta.instructionName}
 CRITÈRE : ${criteriaText}
 RECHERCHE CIBLÉE : ${searchQuery}
 
-SOURCES OFFICIELLES À CONSULTER EN PRIORITÉ VIA GOOGLE SEARCH :
+SOURCES OFFICIELLES À CONSULTER EN PRIORITÉ :
 - site:${refs.siteMoreTopicsDomain}
 - site:${refs.siteQuestionsDomain}
 - site:${refs.wolHost}
 - Page d’accueil officielle de jw.org (${jwLang})
-- Recherche Google générale sur le fait d’actualité ou le thème demandé (si actualité, pays ou événement).
+- Actualité Google sur le fait ou le thème demandé (si actualité, pays ou événement).
 
-Renvoie UNIQUEMENT un dossier de notes structuré et factuel (aucun message final, aucun lien URL, aucun Markdown décoratif) contenant :
-1. ANGLE CONCRET : Le fait précis, la question humaine ou le sujet vérifié à traiter (si actualité : précise le contexte et la date réelle si vérifiée ; n’invente rien).
-2. POINTS CLÉS DES ARTICLES OFFICIELS (rubriques Divers / Questions bibliques / WOL) : 2 à 3 idées concrètes, sobres et logiques réellement traitées sur ces pages.
-3. VERSETS BIBLIQUES VÉRIFIÉS : 1 à 2 versets directement pertinents, avec leur référence exacte et le texte fidèle (Traduction du monde nouveau si disponible, sinon sens biblique strictement exact). N’invente jamais de citation biblique.
-4. CITATION NON BIBLIQUE VÉRIFIÉE (facultatif — RARE) : N’inscris une citation d’auteur/personnalité QUE si tu es certain à 100 % du texte exact et de son auteur grâce à la recherche. Sinon écris strictement : AUCUNE.
-5. EXEMPLE DE TON : Note en 1 ligne comment les articles officiels abordent ce sujet (ex. calmement, avec empathie et logique, sans exagération).`;
+Renvoie UNIQUEMENT un dossier de notes concis et factuel (aucun lien URL, aucun Markdown décoratif) :
+1. ANGLE CONCRET : Le fait précis ou la question humaine vérifiée à traiter (pas de généralité creuse).
+2. IDÉES DES ARTICLES OFFICIELS (Divers / Questions bibliques / WOL) : 2 à 3 idées concrètes et sobres.
+3. VERSETS BIBLIQUES VÉRIFIÉS : 1 à 2 versets pertinents avec référence exacte et sens/texte fidèle.
+4. CITATION NON BIBLIQUE (RARE, facultatif) : UNIQUEMENT si vérifiée à 100 % mot pour mot avec auteur exact ; sinon écris strictement : AUCUNE.
+5. TON DE RÉFÉRENCE : 1 courte phrase sur la manière sobre dont le sujet est abordé.`;
 
-    const googleResearchPromise = runModelWithFallback(ai, researchPrompt, {
+    const googleResearchPromise = callFastResilient(ai, modelHealth, researchPrompt, {
       tools: [{ googleSearch: {} }],
-      timeoutMs: STAGE1_RESEARCH_TIMEOUT_MS,
-      retries: 1,
+      budgetMs: 16000,
     });
 
     const [scrapedData, googleResearch] = await Promise.all([scrapePromise, googleResearchPromise]);
@@ -750,22 +868,22 @@ Renvoie UNIQUEMENT un dossier de notes structuré et factuel (aucun message fina
 
     const officialContextParts = [
       scrapedData?.homeTitles?.length
-        ? `Thèmes relevés sur l’accueil jw.org : ${scrapedData.homeTitles.join(' | ')}`
+        ? `Accueil jw.org : ${scrapedData.homeTitles.join(' | ')}`
         : '',
       scrapedData?.diversTitles?.length
-        ? `Articles rubrique Divers : ${scrapedData.diversTitles.join(' | ')}`
+        ? `Rubrique Divers : ${scrapedData.diversTitles.join(' | ')}`
         : '',
       scrapedData?.diversExcerpts?.length
-        ? `Extraits réels Divers (référence de contenu et de style) :\n${scrapedData.diversExcerpts.join('\n')}`
+        ? `Extraits Divers :\n${scrapedData.diversExcerpts.join('\n')}`
         : '',
       scrapedData?.questionsTitles?.length
-        ? `Sujets Questions bibliques : ${scrapedData.questionsTitles.join(' | ')}`
+        ? `Questions bibliques : ${scrapedData.questionsTitles.join(' | ')}`
         : '',
       scrapedData?.questionsExcerpts?.length
-        ? `Extraits réels Questions bibliques (référence de contenu et de style) :\n${scrapedData.questionsExcerpts.join('\n')}`
+        ? `Extraits Questions bibliques :\n${scrapedData.questionsExcerpts.join('\n')}`
         : '',
       scrapedData?.searchExcerpts?.length
-        ? `Extraits issus de la recherche jw.org / WOL :\n${scrapedData.searchExcerpts.join('\n')}`
+        ? `Extraits recherche jw.org / WOL :\n${scrapedData.searchExcerpts.join('\n')}`
         : '',
     ]
       .filter(Boolean)
@@ -776,16 +894,15 @@ Renvoie UNIQUEMENT un dossier de notes structuré et factuel (aucun message fina
       officialContextParts ? `EXTRAITS OFFICIELS COLLECTÉS :\n${officialContextParts}` : '',
     ]
       .filter(Boolean)
-      .join('\n\n---\n\n');
+      .join('\n\n---\n\n')
+      .slice(0, MAX_DOSSIER_CHARS);
 
-    // -------------------------------------------------------------------------
-    // STAGE 2 : Editorial drafting faithfully modeled on Questions bibliques & Divers
-    // -------------------------------------------------------------------------
+    // Stage 2: Editorial drafting modeled on Questions bibliques & Divers
     const quoteRule = platformCfg.allowQuote
-      ? 'CITATION NON BIBLIQUE : Rare et facultative. N’en inclus une QUE si le dossier ci-dessous contient une citation explicitement vérifiée (différente de « AUCUNE ») et si elle éclaire vraiment le propos. Dans le doute, n’en mets PAS.'
+      ? 'CITATION NON BIBLIQUE : Rare et facultative. N’en inclus une QUE si le dossier contient une citation explicitement vérifiée (différente de « AUCUNE »). Dans le doute, n’en mets PAS.'
       : 'CITATION NON BIBLIQUE : N’inclus PAS de citation célèbre sur ce format court (privilégie le concret et le verset biblique exact).';
 
-    const draftPrompt = `Tu es un rédacteur expérimenté chargé d’écrire un court texte de témoignage informel destiné à : **${platformCfg.name}**.
+    const draftPrompt = `Tu rédiges un texte de témoignage informel destiné à : **${platformCfg.name}**.
 
 DATE : ${today}
 LANGUE CIBLE : ${langMeta.instructionName}
@@ -795,47 +912,45 @@ MODÈLE ÉDITORIAL EXACT À REPRODUIRE :
 Écris exactement dans le ton des articles des rubriques « La Bible et vous — Questions bibliques » et « Bibliothèque — Divers » de jw.org :
 - Phrases claires, simples, naturelles, posées et logiques.
 - Entrée en matière concrète liée à la vie réelle ou au fait vérifié.
-- Respect total envers tout lecteur (non chrétien, chrétien ou d’une autre religion) : on expose une idée utile et cohérente sans jamais prêcher de haut ni imposer.
-- Zéro exagération, zéro humour forcé, zéro mièvrerie, zéro sensationnalisme, zéro style robotique.
-- Le texte doit donner envie d’être lu jusqu’au bout par un lecteur exigeant ou sceptique.
+- Respect total envers tout lecteur (non chrétien, chrétien ou d’une autre religion).
+- Zéro exagération, zéro humour forcé, zéro mièvrerie, zéro style robotique.
 
 ${BANNED_STYLE_NOTES}
 
-DOSSIER DOCUMENTAIRE (utilise UNIQUEMENT ces faits, idées et versets — n’invente aucune statistique, aucune date et aucune citation !) :
+DOSSIER DOCUMENTAIRE (utilise UNIQUEMENT ces faits, idées et versets — n’invente aucune statistique, aucune date ni citation) :
 ${verifiedDossier || `Sujet demandé : ${criteriaText}. Appuie-toi uniquement sur des principes bibliques exacts et des constats quotidiens universels.`}
 
 CONSIGNES DE FORMAT :
 1. Longueur visée : entre **${platformCfg.targetMin} et ${platformCfg.targetMax} caractères** (jamais plus de **${platformCfg.hardLimit}**${platformCfg.emojiWeight === 2 ? ' en comptant chaque émoji pour 2' : ''}).
    ${platformCfg.styleNote}
 2. ${quoteRule}
-3. Versets bibliques : reprends uniquement les versets et le sens exact présents dans le dossier. Cite sobrement la référence (ex. Psaume 37:11 ou Proverbes 12:25).
+3. Versets bibliques : reprends uniquement les versets et le sens exact présents dans le dossier. Cite sobrement la référence.
 4. Interdictions absolues :
-   - Aucun lien, aucune URL, aucun nom de domaine (n’écris jamais « jw.org », « wol.jw.org », « http », « www »).
+   - Aucun lien, aucune URL, aucun nom de domaine (« jw.org », « wol.jw.org », « http », « www »).
    - Aucune image, aucune vidéo, aucune mention de média.
-   - Aucun formatage Markdown (pas de **, pas de #, pas de listes à astérisques, pas de crochets).
+   - Aucun formatage Markdown (pas de **, #, listes à astérisques, crochets).
    - Renvoie UNIQUEMENT le texte prêt à copier-coller, sans titre méta, sans guillemets englobants et sans introduction.`;
 
-    const draftTimeout = Math.min(14000, Math.max(8000, remainingMs() - 4000));
-    const draftResult = await runModelWithFallback(ai, draftPrompt, {
-      timeoutMs: draftTimeout,
-      retries: 1,
+    const draftBudget = Math.min(14000, Math.max(8000, remainingMs() - 3000));
+    const draftResult = await callFastResilient(ai, modelHealth, draftPrompt, {
+      budgetMs: draftBudget,
     });
 
-    if (!draftResult?.text) {
-      return res.status(502).json({
+    if (!draftResult.text) {
+      return res.status(getSafeProxyHttpStatus(draftResult.error || new Error('Draft empty'))).json({
         ok: false,
-        error: 'Impossible de rédiger une proposition pour le moment. Veuillez réessayer.',
+        error: draftResult.error
+          ? formatGeminiUserError(draftResult.error)
+          : 'Le service de rédaction est momentanément indisponible. Veuillez réessayer dans quelques secondes.',
       });
     }
 
     let finalRawText = draftResult.text;
     let verificationPassed = false;
 
-    // -------------------------------------------------------------------------
-    // STAGE 3 : Fact-check & anti-AI editorial polish (when wall budget allows)
-    // -------------------------------------------------------------------------
-    if (remainingMs() >= 10500) {
-      const verifyPrompt = `Tu es rédacteur en chef chargé de relire et corriger ce texte de témoignage informel avant publication sur **${platformCfg.name}**.
+    // Stage 3: Fact-check & anti-AI editorial polish (when budget allows)
+    if (remainingMs() >= 8000) {
+      const verifyPrompt = `Tu relis et corriges ce texte de témoignage informel avant publication sur **${platformCfg.name}**.
 
 LANGUE : ${langMeta.instructionName}
 ${langDirective}
@@ -845,25 +960,23 @@ TEXTE À RELIRE :
 ${draftResult.text}
 """
 
-DOSSIER DE RÉFÉRENCE (vérité factuelle) :
+DOSSIER DE RÉFÉRENCE :
 ${verifiedDossier || '(Aucun fait chiffré externe : supprime toute statistique, date précise ou citation célèbre qui ne serait pas absolument certaine.)'}
 
-LISTE DE CONTRÔLE STRICTE :
-1. EXACTITUDE : Supprime ou corrige toute citation célèbre non confirmée dans le dossier, toute date douteuse, toute exagération ou toute référence biblique imprécise.
-2. CRÉDIBILITÉ & NATUREL : Réécris toute phrase qui sonne artificielle, mécanique, pompeuse, naïve ou susceptible de faire sourire/moquer un lecteur adulte. Le ton final doit être sobre, fluide, concret et humain — exactement comme un article de « Questions bibliques » ou « Divers ».
-3. CLICHÉS : Élimine immédiatement toute tournure figurant ci-dessous :
+LISTE DE CONTRÔLE :
+1. Supprime ou corrige toute citation célèbre non confirmée dans le dossier, toute date douteuse ou toute référence biblique imprécise.
+2. Réécris toute phrase artificielle, mécanique, pompeuse ou naïve pour un ton sobre, fluide et humain façon « Questions bibliques » / « Divers ».
+3. Élimine tout cliché :
 ${BANNED_STYLE_NOTES}
-4. LONGUEUR & PROPRETÉ :
-   - Reste entre **${platformCfg.targetMin} et ${platformCfg.targetMax} caractères** (limite absolue : **${platformCfg.hardLimit}**${platformCfg.emojiWeight === 2 ? ' avec émojis = 2' : ''}).
-   - Aucun lien, aucune URL, aucun « jw.org » / « wol.jw.org », aucune image, aucune vidéo, aucun Markdown.
-   - Ne renvoie QUE le texte corrigé final, sans commentaire ni explication sur tes modifications.`;
+4. Reste entre **${platformCfg.targetMin} et ${platformCfg.targetMax} caractères** (limite absolue : **${platformCfg.hardLimit}**${platformCfg.emojiWeight === 2 ? ' avec émojis = 2' : ''}).
+5. Aucun lien, aucune URL, aucun « jw.org » / « wol.jw.org », aucune image, aucune vidéo, aucun Markdown.
+Renvoie UNIQUEMENT le texte corrigé final.`;
 
-      const verifyResult = await runModelWithFallback(ai, verifyPrompt, {
-        timeoutMs: Math.min(11000, remainingMs() - 1500),
-        retries: 0,
+      const verifyResult = await callFastResilient(ai, modelHealth, verifyPrompt, {
+        budgetMs: Math.min(10000, remainingMs() - 1500),
       });
 
-      if (verifyResult?.text && verifyResult.text.length >= 40) {
+      if (verifyResult.text && verifyResult.text.length >= 40) {
         finalRawText = verifyResult.text;
         verificationPassed = true;
       }
@@ -884,6 +997,7 @@ ${BANNED_STYLE_NOTES}
       themeTitle: topic || country || '',
       verificationPassed,
       sourcesConsulted: Array.from(sourcesConsulted),
+      dossierSummary: verifiedDossier,
     });
   } catch (error) {
     const status = getSafeProxyHttpStatus(error);

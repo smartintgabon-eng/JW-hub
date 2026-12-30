@@ -1,15 +1,20 @@
 import { AppLanguage } from '../i18n/languages.ts';
 import { InformalCriteriaId, SocialPlatformId } from '../utils/socialPlatforms.ts';
 
+export type InformalSourceTag = 'home' | 'moreTopics' | 'questions' | 'search' | 'wol' | 'web';
+export type InformalAdjustMode = 'shorter' | 'longer';
+
 export interface InformalMessageRequest {
   platform: SocialPlatformId;
   criteria: InformalCriteriaId;
   country?: string;
   topic?: string;
   language: AppLanguage;
+  adjustMode?: InformalAdjustMode;
+  currentMessage?: string;
+  cachedDossier?: string;
+  previousSources?: InformalSourceTag[];
 }
-
-export type InformalSourceTag = 'home' | 'moreTopics' | 'questions' | 'search' | 'wol' | 'web';
 
 export interface InformalMessageResponse {
   ok: boolean;
@@ -18,6 +23,7 @@ export interface InformalMessageResponse {
   themeTitle?: string;
   verificationPassed?: boolean;
   sourcesConsulted?: InformalSourceTag[];
+  dossierSummary?: string;
   error?: string;
 }
 

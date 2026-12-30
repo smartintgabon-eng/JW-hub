@@ -491,6 +491,11 @@ export const FR_TRANSLATIONS = {
   infSourceSearch: 'Recherche officielle',
   infSourceWol: 'Bibliothèque en ligne',
   infSourceWeb: 'Actualité vérifiée',
+  infShorterBtn: 'Un peu plus courte',
+  infLongerBtn: 'Un peu plus longue',
+  infAdjustingBtn: 'Ajustement de la longueur…',
+  infTooShortHint: 'Ce message est déjà très court.',
+  infAtMaxLengthHint: 'Ce message atteint presque la limite de la plateforme.',
 };
 
 export const EN_TRANSLATIONS: TranslationDict = {
@@ -968,6 +973,11 @@ export const EN_TRANSLATIONS: TranslationDict = {
   infSourceSearch: 'Official search',
   infSourceWol: 'Online library',
   infSourceWeb: 'Verified news',
+  infShorterBtn: 'Slightly shorter',
+  infLongerBtn: 'Slightly longer',
+  infAdjustingBtn: 'Adjusting length…',
+  infTooShortHint: 'This message is already very short.',
+  infAtMaxLengthHint: 'This message is already near the platform limit.',
 };
 
 export const ES_TRANSLATIONS: TranslationDict = {
@@ -1445,6 +1455,11 @@ export const ES_TRANSLATIONS: TranslationDict = {
   infSourceSearch: 'Búsqueda oficial',
   infSourceWol: 'Biblioteca en línea',
   infSourceWeb: 'Actualidad verificada',
+  infShorterBtn: 'Un poco más corta',
+  infLongerBtn: 'Un poco más larga',
+  infAdjustingBtn: 'Ajustando la longitud…',
+  infTooShortHint: 'Este mensaje ya es muy corto.',
+  infAtMaxLengthHint: 'Este mensaje ya está cerca del límite de la plataforma.',
 };
 
 export const BASE_TRANSLATIONS: Record<'fr' | 'en' | 'es', TranslationDict> = {
