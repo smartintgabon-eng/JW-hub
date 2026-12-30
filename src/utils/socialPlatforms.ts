@@ -23,6 +23,8 @@ export interface SocialPlatformSpec {
   name: string;
   maxChars: number;
   recommendedMax: number;
+  maxLines: number;
+  recommendedLines: number;
   previewCutoff?: number;
   maxHashtags?: number;
   emojiWeight?: number;
@@ -38,6 +40,8 @@ export const SOCIAL_PLATFORMS: SocialPlatformSpec[] = [
     name: 'WhatsApp',
     maxChars: 700,
     recommendedMax: 680,
+    maxLines: 10,
+    recommendedLines: 8,
     accentClass: 'text-emerald-400 border-emerald-400/40 bg-emerald-500/10',
     shortCode: 'WA',
   },
@@ -46,6 +50,8 @@ export const SOCIAL_PLATFORMS: SocialPlatformSpec[] = [
     name: 'Facebook',
     maxChars: 63206,
     recommendedMax: 1400,
+    maxLines: 24,
+    recommendedLines: 18,
     previewCutoff: 477,
     accentClass: 'text-blue-400 border-blue-400/40 bg-blue-500/10',
     shortCode: 'FB',
@@ -55,6 +61,8 @@ export const SOCIAL_PLATFORMS: SocialPlatformSpec[] = [
     name: 'Instagram',
     maxChars: 2200,
     recommendedMax: 1600,
+    maxLines: 18,
+    recommendedLines: 14,
     previewCutoff: 125,
     maxHashtags: 5,
     accentClass: 'text-pink-400 border-pink-400/40 bg-pink-500/10',
@@ -65,6 +73,8 @@ export const SOCIAL_PLATFORMS: SocialPlatformSpec[] = [
     name: 'X',
     maxChars: 280,
     recommendedMax: 270,
+    maxLines: 5,
+    recommendedLines: 4,
     emojiWeight: 2,
     accentClass: 'text-zinc-200 border-zinc-400/40 bg-zinc-500/10',
     shortCode: 'X',
@@ -74,6 +84,8 @@ export const SOCIAL_PLATFORMS: SocialPlatformSpec[] = [
     name: 'Telegram',
     maxChars: 4096,
     recommendedMax: 1800,
+    maxLines: 22,
+    recommendedLines: 16,
     accentClass: 'text-sky-400 border-sky-400/40 bg-sky-500/10',
     shortCode: 'TG',
   },
@@ -82,6 +94,8 @@ export const SOCIAL_PLATFORMS: SocialPlatformSpec[] = [
     name: 'Threads',
     maxChars: 500,
     recommendedMax: 480,
+    maxLines: 8,
+    recommendedLines: 6,
     accentClass: 'text-neutral-200 border-neutral-400/40 bg-neutral-500/10',
     shortCode: 'TH',
   },
@@ -90,6 +104,8 @@ export const SOCIAL_PLATFORMS: SocialPlatformSpec[] = [
     name: 'LinkedIn',
     maxChars: 3000,
     recommendedMax: 1500,
+    maxLines: 18,
+    recommendedLines: 14,
     previewCutoff: 140,
     accentClass: 'text-cyan-400 border-cyan-400/40 bg-cyan-500/10',
     shortCode: 'IN',
@@ -99,6 +115,8 @@ export const SOCIAL_PLATFORMS: SocialPlatformSpec[] = [
     name: 'SMS',
     maxChars: 160,
     recommendedMax: 155,
+    maxLines: 3,
+    recommendedLines: 2,
     isSms: true,
     accentClass: 'text-amber-400 border-amber-400/40 bg-amber-500/10',
     shortCode: 'SMS',
@@ -108,6 +126,8 @@ export const SOCIAL_PLATFORMS: SocialPlatformSpec[] = [
     name: 'Appel téléphonique',
     maxChars: 2400,
     recommendedMax: 1800,
+    maxLines: 20,
+    recommendedLines: 15,
     isPhone: true,
     accentClass: 'text-violet-400 border-violet-400/40 bg-violet-500/10',
     shortCode: 'TEL',
@@ -130,6 +150,10 @@ export interface PlatformTextMetrics {
   isOverLimit: boolean;
   isOverRecommended: boolean;
   isOverPreviewCutoff: boolean;
+  lineCount: number;
+  lineLimit: number;
+  isOverLineLimit: boolean;
+  isOverRecommendedLines: boolean;
   encoding: 'GSM-7' | 'UCS-2' | 'standard';
   segments: number;
   hashtagCount: number;
@@ -158,6 +182,11 @@ function countXWeightedLength(text: string): number {
 export function measurePlatformText(text: string, platformId: SocialPlatformId): PlatformTextMetrics {
   const spec = getPlatformSpec(platformId);
   const value = String(text || '');
+  const trimmedForLines = value.trim();
+  const lineCount = trimmedForLines ? trimmedForLines.split(/\r?\n/).length : 0;
+  const lineLimit = spec.maxLines;
+  const isOverLineLimit = lineCount > spec.maxLines;
+  const isOverRecommendedLines = lineCount > spec.recommendedLines;
   const hashtagMatches = value.match(/#[\p{L}\p{N}_]+/gu);
   const hashtagCount = hashtagMatches ? hashtagMatches.length : 0;
 
@@ -185,6 +214,10 @@ export function measurePlatformText(text: string, platformId: SocialPlatformId):
         isOverLimit: gsmUnits > singleLimit,
         isOverRecommended: gsmUnits > singleLimit,
         isOverPreviewCutoff: false,
+        lineCount,
+        lineLimit,
+        isOverLineLimit,
+        isOverRecommendedLines,
         encoding: 'GSM-7',
         segments,
         hashtagCount,
@@ -202,6 +235,10 @@ export function measurePlatformText(text: string, platformId: SocialPlatformId):
       isOverLimit: ucs2Count > singleLimit,
       isOverRecommended: ucs2Count > singleLimit,
       isOverPreviewCutoff: false,
+      lineCount,
+      lineLimit,
+      isOverLineLimit,
+      isOverRecommendedLines,
       encoding: 'UCS-2',
       segments,
       hashtagCount,
@@ -218,6 +255,10 @@ export function measurePlatformText(text: string, platformId: SocialPlatformId):
     isOverLimit: count > spec.maxChars,
     isOverRecommended: count > spec.recommendedMax,
     isOverPreviewCutoff: Boolean(spec.previewCutoff && count > spec.previewCutoff),
+    lineCount,
+    lineLimit,
+    isOverLineLimit,
+    isOverRecommendedLines,
     encoding: 'standard',
     segments: 1,
     hashtagCount,

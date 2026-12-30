@@ -496,6 +496,12 @@ export const FR_TRANSLATIONS = {
   infAdjustingBtn: 'Ajustement de la longueur…',
   infTooShortHint: 'Ce message est déjà très court.',
   infAtMaxLengthHint: 'Ce message atteint presque la limite de la plateforme.',
+  infMaxLinesShort: 'Max {count} lignes',
+  infLinesUnit: 'lignes',
+  infLineLimitWarning: 'Ce texte dépasse la limite recommandée de {max} lignes pour cette plateforme.',
+  infInstructionsLabel: 'Instructions particulières (facultatif)',
+  infInstructionsPlaceholder: 'Ex : Aborder ce sujet avec beaucoup de tact, mettre l’accent sur l’espoir, rester très simple…',
+  infInstructionsHint: 'Précisez la manière souhaitée de présenter le sujet (tout reste fondé sur la Bible et respectueux).',
 };
 
 export const EN_TRANSLATIONS: TranslationDict = {
@@ -978,6 +984,12 @@ export const EN_TRANSLATIONS: TranslationDict = {
   infAdjustingBtn: 'Adjusting length…',
   infTooShortHint: 'This message is already very short.',
   infAtMaxLengthHint: 'This message is already near the platform limit.',
+  infMaxLinesShort: 'Max {count} lines',
+  infLinesUnit: 'lines',
+  infLineLimitWarning: 'This text exceeds the {max}-line limit for this platform.',
+  infInstructionsLabel: 'Custom instructions (optional)',
+  infInstructionsPlaceholder: 'e.g., Approach this gently, focus on Bible hope, keep the wording very simple…',
+  infInstructionsHint: 'Specify how you want the message written (always grounded in the Bible and respectful).',
 };
 
 export const ES_TRANSLATIONS: TranslationDict = {
@@ -1460,6 +1472,12 @@ export const ES_TRANSLATIONS: TranslationDict = {
   infAdjustingBtn: 'Ajustando la longitud…',
   infTooShortHint: 'Este mensaje ya es muy corto.',
   infAtMaxLengthHint: 'Este mensaje ya está cerca del límite de la plataforma.',
+  infMaxLinesShort: 'Máx. {count} líneas',
+  infLinesUnit: 'líneas',
+  infLineLimitWarning: 'Este texto supera el límite de {max} líneas para esta plataforma.',
+  infInstructionsLabel: 'Instrucciones particulares (opcional)',
+  infInstructionsPlaceholder: 'Ej.: Tratar el tema con mucha suavidad, destacar la esperanza bíblica, usar palabras sencillas…',
+  infInstructionsHint: 'Indica cómo deseas redactar el mensaje (siempre basado en la Biblia y con respeto).',
 };
 
 export const BASE_TRANSLATIONS: Record<'fr' | 'en' | 'es', TranslationDict> = {

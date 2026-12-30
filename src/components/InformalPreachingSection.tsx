@@ -50,6 +50,7 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
   const [criteria, setCriteria] = useState<InformalCriteriaId>('auto');
   const [country, setCountry] = useState('');
   const [topic, setTopic] = useState('');
+  const [instructions, setInstructions] = useState('');
 
   const [generatedMessage, setGeneratedMessage] = useState('');
   const [dossierSummary, setDossierSummary] = useState('');
@@ -204,6 +205,7 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
           criteria,
           country: criteria === 'country_news' ? country.trim() : undefined,
           topic: criteria === 'custom_topic' ? topic.trim() : undefined,
+          instructions: instructions.trim() || undefined,
           language,
         },
         controller.signal
@@ -250,6 +252,7 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
           criteria,
           country: criteria === 'country_news' ? country.trim() : undefined,
           topic: criteria === 'custom_topic' ? topic.trim() : undefined,
+          instructions: instructions.trim() || undefined,
           language,
           adjustMode: mode,
           currentMessage: generatedMessage,
@@ -398,6 +401,15 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
     : metrics.isOverRecommended
       ? 'bg-amber-400'
       : 'bg-emerald-400';
+  const lineProgressRatio = Math.min(
+    100,
+    Math.round((metrics.lineCount / Math.max(1, metrics.lineLimit)) * 100)
+  );
+  const lineBarColor = metrics.isOverLineLimit
+    ? 'bg-red-500'
+    : metrics.isOverRecommendedLines
+      ? 'bg-amber-400'
+      : 'bg-emerald-400';
 
   return (
     <div className="bg-white/5 border border-white/10 rounded-[2rem] p-5 sm:p-8 space-y-8 shadow-2xl">
@@ -458,6 +470,8 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
                     : spec.isPhone
                       ? t('infPhoneLimitShort')
                       : t('infMaxCharsShort', { count: spec.maxChars.toLocaleString(language) })}
+                  {' · '}
+                  {t('infMaxLinesShort', { count: spec.maxLines })}
                 </span>
                 <span className={`text-[10px] leading-tight ${active ? 'opacity-80' : 'opacity-40'}`}>
                   {getPlatformHint(spec.id)}
@@ -526,6 +540,22 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
             />
           </div>
         )}
+
+        {/* Optional instructions available for all criteria */}
+        <div className="space-y-2">
+          <label className="text-[10px] font-black uppercase opacity-50 tracking-[0.2em] block">
+            {t('infInstructionsLabel')}
+          </label>
+          <textarea
+            value={instructions}
+            onChange={(e) => setInstructions(e.target.value)}
+            placeholder={t('infInstructionsPlaceholder')}
+            rows={2}
+            maxLength={420}
+            className="w-full bg-black/40 border border-white/10 rounded-xl py-3 px-4 focus:border-[var(--btn-color)] outline-none transition-all text-sm font-medium resize-none"
+          />
+          <p className="text-[11px] opacity-45 leading-snug">{t('infInstructionsHint')}</p>
+        </div>
       </div>
 
       {/* Generate CTA */}
@@ -607,16 +637,41 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
               >
                 {metrics.count.toLocaleString(language)} / {metrics.limit.toLocaleString(language)} {t('infCharsUnit')}
               </span>
+              <span className="opacity-30">•</span>
+              <span
+                className={
+                  metrics.isOverLineLimit
+                    ? 'text-red-400'
+                    : metrics.isOverRecommendedLines
+                      ? 'text-amber-300'
+                      : 'text-emerald-400'
+                }
+              >
+                {metrics.lineCount} / {metrics.lineLimit} {t('infLinesUnit')}
+              </span>
             </div>
           </div>
 
-          <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
-            <div
-              className={`h-full transition-all duration-300 ${barColor}`}
-              style={{ width: `${progressRatio}%` }}
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
+              <div
+                className={`h-full transition-all duration-300 ${barColor}`}
+                style={{ width: `${progressRatio}%` }}
+              />
+            </div>
+            <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
+              <div
+                className={`h-full transition-all duration-300 ${lineBarColor}`}
+                style={{ width: `${lineProgressRatio}%` }}
+              />
+            </div>
           </div>
 
+          {metrics.isOverLineLimit && (
+            <p className="text-xs text-red-400/95">
+              {t('infLineLimitWarning', { max: metrics.lineLimit })}
+            </p>
+          )}
           {metrics.isOverPreviewCutoff && selectedSpec.previewCutoff && (
             <p className="text-xs text-amber-300/90">
               {t('infCutoffWarning', { count: selectedSpec.previewCutoff })}
@@ -696,8 +751,8 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
               <button
                 type="button"
                 onClick={() => handleAdjustLength('longer')}
-                disabled={loading || metrics.count >= Math.floor(selectedSpec.hardLimit * 0.94)}
-                title={metrics.count >= Math.floor(selectedSpec.hardLimit * 0.94) ? t('infAtMaxLengthHint') : undefined}
+                disabled={loading || metrics.count >= Math.floor(selectedSpec.maxChars * 0.94)}
+                title={metrics.count >= Math.floor(selectedSpec.maxChars * 0.94) ? t('infAtMaxLengthHint') : undefined}
                 className="px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-40"
               >
                 <ArrowUp size={14} />

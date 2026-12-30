@@ -9,6 +9,7 @@ export interface InformalMessageRequest {
   criteria: InformalCriteriaId;
   country?: string;
   topic?: string;
+  instructions?: string;
   language: AppLanguage;
   adjustMode?: InformalAdjustMode;
   currentMessage?: string;
