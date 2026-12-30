@@ -9,11 +9,15 @@ export interface InformalMessageRequest {
   language: AppLanguage;
 }
 
+export type InformalSourceTag = 'home' | 'moreTopics' | 'questions' | 'search' | 'wol' | 'web';
+
 export interface InformalMessageResponse {
   ok: boolean;
   message: string;
   platform: SocialPlatformId;
   themeTitle?: string;
+  verificationPassed?: boolean;
+  sourcesConsulted?: InformalSourceTag[];
   error?: string;
 }
 

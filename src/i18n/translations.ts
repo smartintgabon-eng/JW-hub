@@ -478,6 +478,19 @@ export const FR_TRANSLATIONS = {
   infPlatHintPhone: 'Script oral prêt à lire',
   infPhoneLimitShort: '~1 min 30 à 2 min 30',
   infPhoneDuration: 'Durée estimée : ~{duration}',
+  infPhaseResearch: 'Recherche approfondie dans les sources…',
+  infPhaseDraft: 'Rédaction soignée du message…',
+  infPhaseVerify: 'Vérification des faits et des versets…',
+  infDepthWaitHint: 'Analyse sérieuse en cours (quelques secondes)…',
+  infVerifiedBadge: 'Relu et vérifié',
+  infCheckedSourcesBadge: 'Sources consultées',
+  infSourcesUsedLabel: 'Appuyé sur : {sources}',
+  infSourceHome: 'Accueil officiel',
+  infSourceMoreTopics: 'Divers',
+  infSourceQuestions: 'Questions bibliques',
+  infSourceSearch: 'Recherche officielle',
+  infSourceWol: 'Bibliothèque en ligne',
+  infSourceWeb: 'Actualité vérifiée',
 };
 
 export const EN_TRANSLATIONS: TranslationDict = {
@@ -942,6 +955,19 @@ export const EN_TRANSLATIONS: TranslationDict = {
   infPlatHintPhone: 'Ready-to-read script',
   infPhoneLimitShort: '~1m30 to 2m30 aloud',
   infPhoneDuration: 'Est. duration: ~{duration}',
+  infPhaseResearch: 'Researching official sources…',
+  infPhaseDraft: 'Drafting a natural message…',
+  infPhaseVerify: 'Checking facts and scriptures…',
+  infDepthWaitHint: 'Thorough verification in progress…',
+  infVerifiedBadge: 'Reviewed and verified',
+  infCheckedSourcesBadge: 'Sources consulted',
+  infSourcesUsedLabel: 'Based on: {sources}',
+  infSourceHome: 'Official homepage',
+  infSourceMoreTopics: 'More topics',
+  infSourceQuestions: 'Bible questions',
+  infSourceSearch: 'Official search',
+  infSourceWol: 'Online library',
+  infSourceWeb: 'Verified news',
 };
 
 export const ES_TRANSLATIONS: TranslationDict = {
@@ -1406,6 +1432,19 @@ export const ES_TRANSLATIONS: TranslationDict = {
   infPlatHintPhone: 'Guion oral listo',
   infPhoneLimitShort: '~1 min 30 a 2 min 30',
   infPhoneDuration: 'Duración estimada: ~{duration}',
+  infPhaseResearch: 'Buscando en las fuentes oficiales…',
+  infPhaseDraft: 'Redactando el mensaje…',
+  infPhaseVerify: 'Verificando datos y versículos…',
+  infDepthWaitHint: 'Verificación cuidadosa en curso…',
+  infVerifiedBadge: 'Revisado y verificado',
+  infCheckedSourcesBadge: 'Fuentes consultadas',
+  infSourcesUsedLabel: 'Basado en: {sources}',
+  infSourceHome: 'Portada oficial',
+  infSourceMoreTopics: 'Más temas',
+  infSourceQuestions: 'Preguntas bíblicas',
+  infSourceSearch: 'Búsqueda oficial',
+  infSourceWol: 'Biblioteca en línea',
+  infSourceWeb: 'Actualidad verificada',
 };
 
 export const BASE_TRANSLATIONS: Record<'fr' | 'en' | 'es', TranslationDict> = {

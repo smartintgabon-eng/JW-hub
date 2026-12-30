@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "api/generate-informal.js": { "maxDuration": 60 },
+    "api/generate-content.js": { "maxDuration": 60 },
+    "api/search-content.js": { "maxDuration": 60 }
+  },
   "rewrites": [
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ],

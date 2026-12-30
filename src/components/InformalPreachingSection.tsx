@@ -15,6 +15,8 @@ import {
   PenLine,
   MessageSquareText,
   BookmarkPlus,
+  ShieldCheck,
+  X,
 } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext.tsx';
 import {
@@ -25,7 +27,7 @@ import {
   measurePlatformText,
   buildPlatformShareUrl,
 } from '../utils/socialPlatforms.ts';
-import { generateInformalMessage } from '../services/informalService.ts';
+import { generateInformalMessage, InformalSourceTag } from '../services/informalService.ts';
 import { GeneratedStudy } from '../types.ts';
 
 interface InformalPreachingSectionProps {
@@ -45,15 +47,26 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
 
   const [generatedMessage, setGeneratedMessage] = useState('');
   const [loading, setLoading] = useState(false);
+  const [loadingPhase, setLoadingPhase] = useState<'research' | 'draft' | 'verify' | null>(null);
+  const [verificationPassed, setVerificationPassed] = useState(false);
+  const [sourcesConsulted, setSourcesConsulted] = useState<InformalSourceTag[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  const phaseTimersRef = useRef<number[]>([]);
+
+  const clearPhaseTimers = () => {
+    if (typeof window === 'undefined') return;
+    phaseTimersRef.current.forEach((id) => window.clearTimeout(id));
+    phaseTimersRef.current = [];
+  };
 
   useEffect(() => {
     return () => {
+      clearPhaseTimers();
       if (abortRef.current) {
         abortRef.current.abort();
         abortRef.current = null;
@@ -122,9 +135,39 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
     (criteria !== 'country_news' || country.trim().length > 0) &&
     (criteria !== 'custom_topic' || topic.trim().length > 0);
 
+  const handleCancelGeneration = () => {
+    clearPhaseTimers();
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    setLoading(false);
+    setLoadingPhase(null);
+  };
+
+  const getSourceTagLabel = (tag: InformalSourceTag): string => {
+    switch (tag) {
+      case 'home':
+        return t('infSourceHome');
+      case 'moreTopics':
+        return t('infSourceMoreTopics');
+      case 'questions':
+        return t('infSourceQuestions');
+      case 'search':
+        return t('infSourceSearch');
+      case 'wol':
+        return t('infSourceWol');
+      case 'web':
+        return t('infSourceWeb');
+      default:
+        return tag;
+    }
+  };
+
   const handleGenerate = async () => {
     if (!canGenerate) return;
 
+    clearPhaseTimers();
     if (abortRef.current) {
       abortRef.current.abort();
     }
@@ -132,10 +175,20 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
     abortRef.current = controller;
 
     setLoading(true);
+    setLoadingPhase('research');
+    setVerificationPassed(false);
+    setSourcesConsulted([]);
     setError(null);
     setCopied(false);
     setShareFeedback(null);
     setSavedNotice(false);
+
+    if (typeof window !== 'undefined') {
+      phaseTimersRef.current = [
+        window.setTimeout(() => setLoadingPhase('draft'), 10000),
+        window.setTimeout(() => setLoadingPhase('verify'), 22000),
+      ];
+    }
 
     try {
       const result = await generateInformalMessage(
@@ -151,12 +204,16 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
 
       if (controller.signal.aborted) return;
       setGeneratedMessage(result.message);
+      setVerificationPassed(Boolean(result.verificationPassed));
+      setSourcesConsulted(Array.isArray(result.sourcesConsulted) ? result.sourcesConsulted : []);
     } catch (err: any) {
       if (err?.name === 'AbortError' || controller.signal.aborted) return;
       setError(err?.message || t('infGenError'));
     } finally {
+      clearPhaseTimers();
       if (!controller.signal.aborted) {
         setLoading(false);
+        setLoadingPhase(null);
       }
     }
   };
@@ -426,8 +483,29 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
           className="w-full py-4 sm:py-5 rounded-xl font-black uppercase tracking-widest shadow-xl active:scale-95 transition-all disabled:opacity-50 flex items-center justify-center gap-2.5 text-sm"
         >
           {loading ? <Loader2 size={18} className="animate-spin" /> : <Sparkles size={18} />}
-          <span>{loading ? t('infGeneratingBtn') : t('infGenerateBtn')}</span>
+          <span>
+            {loading
+              ? loadingPhase === 'verify'
+                ? t('infPhaseVerify')
+                : loadingPhase === 'draft'
+                  ? t('infPhaseDraft')
+                  : t('infPhaseResearch')
+              : t('infGenerateBtn')}
+          </span>
         </button>
+
+        {loading && (
+          <div className="flex items-center justify-center gap-3 text-xs opacity-70 pt-1">
+            <span>{t('infDepthWaitHint')}</span>
+            <button
+              type="button"
+              onClick={handleCancelGeneration}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 font-bold"
+            >
+              <X size={13} /> {t('cancel')}
+            </button>
+          </div>
+        )}
       </div>
 
       {error && (
@@ -494,6 +572,22 @@ const InformalPreachingSection: React.FC<InformalPreachingSectionProps> = ({
             aria-label={t('infResultAriaLabel')}
             className="w-full bg-black/45 border border-white/15 rounded-2xl p-4 sm:p-5 text-base leading-relaxed focus:border-[var(--btn-color)] outline-none transition-all font-sans resize-y"
           />
+
+          {(verificationPassed || sourcesConsulted.length > 0) && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-400/20 text-[11px] text-emerald-200/90">
+              <span className="inline-flex items-center gap-1.5 font-bold">
+                <ShieldCheck size={14} className="text-emerald-400 shrink-0" />
+                {verificationPassed ? t('infVerifiedBadge') : t('infCheckedSourcesBadge')}
+              </span>
+              {sourcesConsulted.length > 0 && (
+                <span className="opacity-80">
+                  {t('infSourcesUsedLabel', {
+                    sources: sourcesConsulted.map(getSourceTagLabel).join(' · '),
+                  })}
+                </span>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <button
