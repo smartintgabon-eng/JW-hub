@@ -9,6 +9,7 @@ import { redistributeMediaInline } from '../utils/mediaInlineUtils.ts';
 import { useI18n } from '../i18n/I18nContext.tsx';
 import ExportShareModal from './ExportShareModal.tsx';
 import ImportStudyModal from './ImportStudyModal.tsx';
+import ResilientImage from './ResilientImage.tsx';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
@@ -67,30 +68,14 @@ interface SafeStudyImageProps {
   fallbackLabel: string;
 }
 
-const SafeStudyImage: React.FC<SafeStudyImageProps> = ({ src, alt, fallbackLabel }) => {
-  const [failed, setFailed] = useState(false);
-  if (!src || failed) {
-    return (
-      <div className="my-6 p-4 rounded-2xl border border-white/10 bg-white/5 text-center text-xs opacity-70">
-        {alt || fallbackLabel}
-      </div>
-    );
-  }
-  return (
-    <figure className="my-6">
-      <img
-        src={src}
-        alt={alt || fallbackLabel}
-        referrerPolicy="no-referrer"
-        onError={() => setFailed(true)}
-        className="rounded-2xl shadow-lg max-h-[60vh] object-contain mx-auto"
-      />
-      {alt && (
-        <figcaption className="text-center text-xs opacity-60 mt-2 italic">{alt}</figcaption>
-      )}
-    </figure>
-  );
-};
+const SafeStudyImage: React.FC<SafeStudyImageProps> = ({ src, alt, fallbackLabel }) => (
+  <ResilientImage
+    src={src}
+    alt={alt}
+    fallbackLabel={fallbackLabel}
+    variant="figure"
+  />
+);
 
 const History: React.FC<Props> = ({ history, setHistory, settings }) => {
   const { t, language, languageMeta } = useI18n();

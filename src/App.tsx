@@ -20,6 +20,8 @@ import PredicationTool from './components/PredicationTool.tsx';
 import RecherchesTool from './components/RecherchesTool.tsx';
 import PreferenceManager from './components/PreferenceManager.tsx';
 import Discourse from './components/Discourse.tsx';
+import PWAInstallBanner from './components/PWAInstallBanner.tsx';
+import { usePWAInstall } from './hooks/usePWAInstall.ts';
 
 interface NavItemProps {
   icon: React.ElementType;
@@ -54,7 +56,15 @@ const AppContent: React.FC<AppContentProps> = ({ settings, onSettingsChange }) =
   const [isExpanded, setIsExpanded] = useState(true);
   const [isReadingModeActive] = useState(false);
   const [history, setHistory] = useState<GeneratedStudy[]>([]);
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const {
+    deferredPrompt,
+    isInstallable,
+    isInstalled,
+    isIOS,
+    showIOSModal,
+    setShowIOSModal,
+    install,
+  } = usePWAInstall();
   const [globalLoadingMessage, setGlobalLoadingMessage] = useState<string | null>(null);
   const [alertMessage, setAlertMessage] = useState<string | null>(null);
 
@@ -81,15 +91,6 @@ const AppContent: React.FC<AppContentProps> = ({ settings, onSettingsChange }) =
     return () => {
       window.alert = originalAlert;
     };
-  }, []);
-
-  useEffect(() => {
-    const handleBeforeInstallPrompt = (e: any) => {
-      e.preventDefault();
-      setDeferredPrompt(e);
-    };
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    return () => window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
   }, []);
 
   useEffect(() => {
@@ -146,11 +147,8 @@ const AppContent: React.FC<AppContentProps> = ({ settings, onSettingsChange }) =
   };
 
   const handleInstallClick = async () => {
-    if (deferredPrompt) {
-      deferredPrompt.prompt();
-      const { outcome } = await deferredPrompt.userChoice;
-      if (outcome === 'accepted') setDeferredPrompt(null);
-    } else {
+    const outcome = await install();
+    if (outcome === 'unavailable') {
       alert(t('installGuideAlert'));
     }
   };
@@ -232,6 +230,15 @@ const AppContent: React.FC<AppContentProps> = ({ settings, onSettingsChange }) =
             <h1 className="text-5xl md:text-8xl font-black uppercase tracking-tighter mb-4 leading-none">
               {t('prepareSimply')} <br/> <span className="opacity-20 text-4xl md:text-6xl italic">{t('simply')}</span>
             </h1>
+
+            <PWAInstallBanner
+              isInstallable={isInstallable}
+              isInstalled={isInstalled}
+              isIOS={isIOS}
+              showIOSModal={showIOSModal}
+              setShowIOSModal={setShowIOSModal}
+              onInstall={handleInstallClick}
+            />
             
             <button 
               onClick={() => handleViewChange(AppView.TUTORIAL)}

@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { Megaphone, Loader2, AlertTriangle, BookOpen, Link as LinkIcon, Handshake, CornerRightDown, ChevronRight, ChevronLeft, Search } from 'lucide-react';
+import { Megaphone, Loader2, AlertTriangle, BookOpen, Link as LinkIcon, Handshake, CornerRightDown, ChevronRight, ChevronLeft, Search, MessageSquareText } from 'lucide-react';
 import { AppSettings, GeneratedStudy, PredicationType, AppView } from '../types.ts';
 import { generateStudyContent } from '../services/geminiService.ts';
 import { saveInputState, loadInputState } from '../utils/storage.ts';
 import { useI18n } from '../i18n/I18nContext.tsx';
 import ContentInclusion, { ContentOptions } from './ContentInclusion.tsx';
+import InformalPreachingSection from './InformalPreachingSection.tsx';
 
 interface Props {
   onGenerated: (study: GeneratedStudy) => void;
@@ -213,21 +214,33 @@ const PredicationTool: React.FC<Props> = ({ onGenerated, settings, setGlobalLoad
       {!predicationMode && (
         <div className="bg-white/5 border border-white/10 rounded-[2rem] p-8 space-y-8 shadow-2xl relative">
           <p className="text-lg opacity-80 font-medium text-center">{t('predChooseType')}</p>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
             <button onClick={() => setPredicationMode('porte_en_porte')} className="p-8 bg-white/10 rounded-3xl hover:bg-white/20 transition-all text-center space-y-3">
               <BookOpen size={32} className="mx-auto text-[var(--btn-color)]" />
-              <span className="font-bold text-xl uppercase tracking-tight">{t('predDoorToDoor')}</span>
+              <span className="font-bold text-xl uppercase tracking-tight block">{t('predDoorToDoor')}</span>
             </button>
             <button onClick={() => setPredicationMode('nouvelle_visite')} className="p-8 bg-white/10 rounded-3xl hover:bg-white/20 transition-all text-center space-y-3">
               <Handshake size={32} className="mx-auto text-[var(--btn-color)]" />
-              <span className="font-bold text-xl uppercase tracking-tight">{t('predReturnVisit')}</span>
+              <span className="font-bold text-xl uppercase tracking-tight block">{t('predReturnVisit')}</span>
             </button>
             <button onClick={() => setPredicationMode('cours_biblique')} className="p-8 bg-white/10 rounded-3xl hover:bg-white/20 transition-all text-center space-y-3">
               <CornerRightDown size={32} className="mx-auto text-[var(--btn-color)]" />
-              <span className="font-bold text-xl uppercase tracking-tight">{t('predBibleStudy')}</span>
+              <span className="font-bold text-xl uppercase tracking-tight block">{t('predBibleStudy')}</span>
+            </button>
+            <button onClick={() => setPredicationMode('informelle')} className="p-8 bg-white/10 rounded-3xl hover:bg-white/20 transition-all text-center space-y-3 border border-[var(--btn-color)]/30">
+              <MessageSquareText size={32} className="mx-auto text-[var(--btn-color)]" />
+              <span className="font-bold text-xl uppercase tracking-tight block">{t('predInformal')}</span>
+              <span className="text-[11px] opacity-60 block leading-snug">{t('predInformalCardDesc')}</span>
             </button>
           </div>
         </div>
+      )}
+
+      {predicationMode === 'informelle' && (
+        <InformalPreachingSection
+          onCancel={resetAllStates}
+          onSaveToHistory={onGenerated}
+        />
       )}
 
       {predicationMode === 'porte_en_porte' && (

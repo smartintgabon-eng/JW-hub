@@ -4,6 +4,7 @@ import { StudyPart, GeneratedStudy, AppSettings, AppView } from '../types.ts';
 import { generateStudyContent, performSearch } from '../services/geminiService.ts';
 import { useI18n } from '../i18n/I18nContext.tsx';
 import ContentInclusion, { ContentOptions } from './ContentInclusion.tsx';
+import ResilientImage from './ResilientImage.tsx';
 
 interface Props {
   type: 'WATCHTOWER' | 'MINISTRY';
@@ -281,12 +282,12 @@ const StudyTool: React.FC<Props> = ({ type, onGenerated, settings, setGlobalLoad
           <div className="animate-in fade-in zoom-in duration-500 space-y-8">
             <div className="p-8 bg-white/5 border border-white/10 rounded-[2rem] flex flex-col md:flex-row gap-8 items-center">
               {articleConfirmed.previewImage && (
-                <img
+                <ResilientImage
                   src={articleConfirmed.previewImage}
                   alt={articleConfirmed.previewTitle || 'Article'}
-                  referrerPolicy="no-referrer"
-                  onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                  className="w-32 h-32 rounded-2xl object-cover shadow-xl"
+                  fallbackLabel={t('illustrationFallback')}
+                  variant="preview"
+                  className="w-32 h-32 shadow-xl"
                 />
               )}
               <div className="flex-1 text-center md:text-left">

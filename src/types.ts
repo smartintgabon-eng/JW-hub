@@ -25,7 +25,8 @@ export type StudyPart =
 export type PredicationType =
   | 'porte_en_porte'
   | 'nouvelle_visite'
-  | 'cours_biblique';
+  | 'cours_biblique'
+  | 'informelle';
 
 export type HistoryCategory = 
   | 'cahier_vie_et_ministere'
@@ -33,6 +34,7 @@ export type HistoryCategory =
   | 'predication_porte_en_porte'
   | 'predication_nouvelle_visite'
   | 'predication_cours_biblique'
+  | 'predication_informelle'
   | 'recherches' // New category for searches
   | 'discours_normal'
   | 'discours_jeudi'
