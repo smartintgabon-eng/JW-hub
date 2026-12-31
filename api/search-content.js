@@ -490,35 +490,20 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       directUrls.length > 0 &&
       !String(questionOrSubject).replace(/https?:\/\/\S+/g, '').trim();
 
-    const bundle =
-      (await withTimeout(
-        searchAndScrapeJW({
-          ai,
-          query: questionOrSubject,
-          directUrls,
-          lang: langMeta.jwLang,
-          contentOptions,
-          deepScraping,
-          skipSubLinks: !deepScraping && !isDirectUrlOnly,
-          maxScrapePages: isDirectUrlOnly ? 2 : deepScraping ? 6 : 5,
-          skipAiGrounding: false,
-          skipMediator: !contentOptions?.includeVideos,
-          requestTimeoutMs: 5000,
-          multiSourceSearch: !isDirectUrlOnly,
-        }),
-        10500,
-        null
-      )) || {
-        urls: [...directUrls],
-        scrapedPages: [],
-        images: [],
-        videos: [],
-        relatedArticles: [],
-        combinedText: '',
-        groundedSummary: '',
-        fatalError: null,
-        diagnostic: 'Diagnostic : [Recherche]',
-      };
+    const bundle = await searchAndScrapeJW({
+      ai,
+      query: questionOrSubject,
+      directUrls,
+      lang: langMeta.jwLang,
+      contentOptions,
+      deepScraping,
+      skipSubLinks: !deepScraping && !isDirectUrlOnly,
+      maxScrapePages: isDirectUrlOnly ? 2 : 8,
+      skipAiGrounding: false,
+      skipMediator: isDirectUrlOnly ? !contentOptions?.includeVideos : false,
+      requestTimeoutMs: 7500,
+      multiSourceSearch: !isDirectUrlOnly,
+    });
 
     if (bundle.fatalError) {
       const status = getSafeProxyHttpStatus(bundle.fatalError);
@@ -562,9 +547,11 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
             missingRequestedVideos ? 'Vidéos' : '',
           ]
             .filter(Boolean)
-            .join(' & ')}) n'étaient pas présents localement : repère et cite les vraies ressources officielles correspondantes (sans mentionner de nom de site web dans le corps du texte).`
+            .join(' & ')}) n'étaient pas présents localement : repère uniquement les vraies ressources officielles vérifiées par recherche (sans mentionner de nom de site web dans le corps du texte).`
         : ' Intègre fidèlement toutes les images et vidéos officielles extraites ci-dessus sans nommer de site web dans le texte.'
-    }`;
+    }
+- **ZÉRO HALLUCINATION** : N'invente JAMAIS d'URL d'image, de lien d'article, de durée de vidéo approximative ni de cantique absent du contexte fourni. Si une liste (images ou vidéos) est vide, omets simplement l'élément manquant plutôt que de fabriquer un exemple.
+- **RIGUEUR CHRONOLOGIQUE & RÉDACTIONNELLE** : Relis chaque chiffre, âge et verset avant de conclure. Distingue clairement un seuil légal ou une limite citée (ex. « pas encore 20 ans » / « moins de 20 ans ») d'un âge affirmé, et veille à éviter toute coquille orthographique ou contradiction entre la Réponse Directe et la Synthèse Finale.`;
 
     const buildPromptVariant = (compact = false) => {
       const targetBundle = compact ? buildCompactScrapedBundle(bundle) : bundle;
@@ -612,16 +599,17 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       const compactPrompt = () => buildPromptVariant(true);
       let genOut = await callFastResilient(ai, prompt, {
         tools,
-        budgetMs: 16000,
-        primaryTimeoutMs: 5500,
-        fallbackTimeoutMs: 7500,
+        preferFallbackFirst: false,
+        budgetMs: 20000,
+        primaryTimeoutMs: 8500,
+        fallbackTimeoutMs: 8500,
       });
       if (!genOut.text) {
         genOut = await callFastResilient(ai, compactPrompt(), {
           preferFallbackFirst: true,
-          budgetMs: 10000,
-          primaryTimeoutMs: 5000,
-          fallbackTimeoutMs: 7000,
+          budgetMs: 11000,
+          primaryTimeoutMs: 5500,
+          fallbackTimeoutMs: 7500,
         });
       }
       if (!genOut.text && genOut.error) {
@@ -672,13 +660,16 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       };
 
       const streamCandidates = [
-        { model: FALLBACK_FLASH_MODEL, text: prompt, tools, timeoutMs: 6500 },
-        { model: PRIMARY_FLASH_MODEL, text: prompt, tools, timeoutMs: 5500 },
+        { model: PRIMARY_FLASH_MODEL, text: prompt, tools, timeoutMs: 12000 },
+        { model: FALLBACK_FLASH_MODEL, text: prompt, tools, timeoutMs: 8000 },
         ...(tools
-          ? [{ model: FALLBACK_FLASH_MODEL, text: prompt, tools: undefined, timeoutMs: 6500 }]
+          ? [{ model: PRIMARY_FLASH_MODEL, text: prompt, tools: undefined, timeoutMs: 9000 }]
           : []),
-        { model: SECONDARY_FALLBACK_FLASH_MODEL, text: prompt, tools: undefined, timeoutMs: 6500 },
-        { model: FALLBACK_FLASH_MODEL, text: compactPrompt(), tools: undefined, timeoutMs: 6500 },
+        ...(tools
+          ? [{ model: FALLBACK_FLASH_MODEL, text: prompt, tools: undefined, timeoutMs: 7500 }]
+          : []),
+        { model: SECONDARY_FALLBACK_FLASH_MODEL, text: prompt, tools: undefined, timeoutMs: 7000 },
+        { model: FALLBACK_FLASH_MODEL, text: compactPrompt(), tools: undefined, timeoutMs: 7000 },
       ];
 
       let stream = null;

@@ -705,24 +705,36 @@ async function fetchMediatorCategoryFlat(langCode, categoryKey) {
 export async function searchMediatorVideos(query, lang = 'fr', limit = 6) {
   if (!query || !query.trim()) return [];
   const { mediatorLang } = getSiteConfig(lang);
-  const cacheKey = `mediator:catalog:v3:${mediatorLang}`;
+  const cacheKey = `mediator:catalog:v5:${mediatorLang}`;
   let videos = await getCachedValue(cacheKey);
 
   if (!videos) {
     try {
-      // Single-level fast fetch (max 5 categories, zero recursive storm) capped at 3.2s for Vercel Hobby safety
-      const rootCategories = [
+      // Single parallel wave of verified leaf categories (~650 real videos in ~1.3s, zero recursion)
+      const leafCategories = [
         'LatestVideos',
-        'VODBible',
-        'VODMinistry',
-        'VODFamily',
-        'VODOurActivities',
+        'VODBibleAccounts',
+        'VODBibleTeachings',
+        'VODBibleReadingStudy',
+        'VODBiblePrinciples',
+        'StudioTalks',
+        'StudioMonthlyPrograms',
+        'StudioFeatured',
+        'TeenSpiritualGrowth',
+        'TeenGoals',
+        'VODMoviesBibleTimes',
+        'VODMoviesModernDay',
+        'FamilyWorship',
+        'FamilyChallenges',
+        'VODMinistryTeachings',
+        'VODMinistryTools',
+        'SeriesBJFLessons',
       ];
       const catResults = await withTimeout(
         Promise.allSettled(
-          rootCategories.map((catKey) => fetchMediatorCategoryFlat(mediatorLang, catKey))
+          leafCategories.map((catKey) => fetchMediatorCategoryFlat(mediatorLang, catKey))
         ),
-        3200,
+        3800,
         []
       );
 
@@ -751,7 +763,11 @@ export async function searchMediatorVideos(query, lang = 'fr', limit = 6) {
     'que', 'qui', 'quoi', 'quel', 'quelle', 'quels', 'quelles', 'comment', 'pourquoi',
     'quand', 'est', 'sont', 'dit', 'bible', 'biblique', 'les', 'des', 'une', 'dans',
     'avec', 'pour', 'sur', 'par', 'aux', 'what', 'does', 'the', 'say', 'about',
-    'how', 'why', 'dice', 'sobre', 'como', 'sur', 'donne', 'images', 'videos',
+    'how', 'why', 'dice', 'sobre', 'como', 'donne', 'images', 'videos',
+    'avait', 'avaient', 'etait', 'etaient', 'environ', 'lors', 'contre', 'depuis',
+    'pendant', 'entre', 'plus', 'faire', 'etre', 'avoir', 'age', 'bataille',
+    'article', 'etude', 'was', 'were', 'had', 'have', 'around', 'during', 'against',
+    'aproximadamente', 'durante', 'contra', 'era', 'estaba',
   ]);
   const tokens = tokenizeNormalized(String(query).replace(/https?:\/\/\S+/g, '')).filter(
     (t) => t.length >= 3 && !stopWords.has(t)
@@ -1278,6 +1294,9 @@ const SEARCH_STOP_WORDS = new Set([
   'what', 'does', 'the', 'say', 'about', 'how', 'why', 'meaning', 'mean', 'verse', 'explain',
   'for', 'you', 'your', 'before', 'my', 'prepare', 'dice', 'sobre', 'como', 'significado',
   'significa', 'versiculo', 'para', 'delante', 'mis',
+  'avait', 'avaient', 'etait', 'etaient', 'environ', 'lors', 'contre', 'depuis', 'pendant',
+  'entre', 'was', 'were', 'had', 'have', 'around', 'during', 'against', 'when',
+  'aproximadamente', 'durante', 'contra', 'era', 'estaba', 'cuanto', 'cuantos',
 ]);
 
 function extractScriptureCitations(text = '') {
@@ -1321,6 +1340,26 @@ function buildSmartWolQueries(cleanQ = '', wolSearchBase = '', fcParam = '') {
   const exactQuoteCandidate =
     nonScriptureNouns.length >= 2 ? nonScriptureNouns.slice(0, 3).join(' ') : '';
 
+  // Extract proper nouns (e.g. "David", "Goliath") so short targeted queries match fc[]=web articles
+  const rawCasedWords = cleanQ
+    .replace(/[?!.,;«»"()']/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  const properNouns = [];
+  for (let i = 0; i < rawCasedWords.length; i++) {
+    const w = rawCasedWords[i];
+    const normW = normalizeAscii(w);
+    if (
+      i > 0 &&
+      /^[A-ZÀ-Ÿ][a-zà-ÿ]{2,}$/.test(w) &&
+      !SEARCH_STOP_WORDS.has(normW) &&
+      !properNouns.some((p) => normalizeAscii(p) === normW)
+    ) {
+      properNouns.push(w);
+    }
+  }
+  const properNounQuery = properNouns.length >= 2 ? properNouns.slice(0, 3).join(' ') : '';
+
   const targets = [
     `${wolSearchBase}?q=${encodeURIComponent(cleanQ)}&p=par${fcParam}`,
     `${wolSearchBase}?q=${encodeURIComponent(cleanQ)}&p=par&r=newest${fcParam}`,
@@ -1334,6 +1373,10 @@ function buildSmartWolQueries(cleanQ = '', wolSearchBase = '', fcParam = '') {
       targets.push(`${wolSearchBase}?q=${encodeURIComponent(citeWithNouns)}&p=par${fcParam}`);
     }
     targets.push(`${wolSearchBase}?q=${encodeURIComponent(primaryCite)}&p=par&r=newest${fcParam}`);
+  }
+
+  if (properNounQuery && properNounQuery.toLowerCase() !== cleanQ.toLowerCase()) {
+    targets.push(`${wolSearchBase}?q=${encodeURIComponent(properNounQuery)}&p=par${fcParam}`);
   }
 
   if (keywordFallback && keywordFallback !== cleanQ.toLowerCase()) {
@@ -1590,19 +1633,20 @@ Fournis une synthèse factuelle détaillée tirée des résultats jw.org (explic
   const tier2Promise = Promise.all([
     tryDirectHttpSiteSearch(cleanQ, lang, 4, {
       expectedPub: 'web',
-      requestTimeoutMs: Math.min(3500, requestTimeoutMs),
+      requestTimeoutMs: Math.min(6500, requestTimeoutMs),
     }).catch(() => []),
     skipMediator ? Promise.resolve([]) : searchMediatorVideos(cleanQ, lang, 4).catch(() => []),
   ]);
 
   const tier3Promise = ai
     ? runCoalesced(`grounding:jworg:${cleanQ.toLowerCase()}:${lang}`, async () => {
+        const isFastBudget = requestTimeoutMs <= 4000;
         const fast = await callFastResilient(ai, searchPrompt, {
           tools: [{ googleSearch: {} }],
-          preferFallbackFirst: true,
-          budgetMs: 5500,
-          primaryTimeoutMs: 3200,
-          fallbackTimeoutMs: 3500,
+          preferFallbackFirst: isFastBudget,
+          budgetMs: isFastBudget ? 5500 : 9000,
+          primaryTimeoutMs: isFastBudget ? 3200 : 4500,
+          fallbackTimeoutMs: isFastBudget ? 3500 : 5000,
         });
         if (fast.fatal && fast.error) {
           result.fatalError = fast.error;
@@ -1710,7 +1754,7 @@ export async function searchAndScrapeJW({
   maxScrapePages = 3,
   skipAiGrounding = false,
   skipMediator = false,
-  requestTimeoutMs = 5500,
+  requestTimeoutMs = 7500,
   multiSourceSearch = false,
   expectedPub = '',
 }) {
@@ -1780,7 +1824,7 @@ export async function searchAndScrapeJW({
   let jwPoolUrlSet = new Set();
 
   if (shouldRunSiteSearch) {
-    const searchCacheKey = `jwsearch:v9:${cleanQuery.toLowerCase()}:${lang}:${inferredExpectedPub || 'any'}:${multiSourceSearch ? 'bi' : 'std'}:${maxScrapePages}`;
+    const searchCacheKey = `jwsearch:v10:${cleanQuery.toLowerCase()}:${lang}:${inferredExpectedPub || 'any'}:${multiSourceSearch ? 'bi' : 'std'}:${maxScrapePages}`;
     const cachedSearch = await getCachedValue(searchCacheKey);
     if (cachedSearch && (cachedSearch.urls?.length > 0 || cachedSearch.groundedSummary)) {
       discoveredUrls = [...new Set([...discoveredUrls, ...(cachedSearch.urls || [])])].slice(
@@ -1803,7 +1847,7 @@ export async function searchAndScrapeJW({
     } else {
       // Run WOL HTTP 200 search AND JW.ORG dual-source search in parallel when multiSourceSearch is active
       const [wolFoundUrls, jwSearchOutcome] = await Promise.all([
-        tryDirectHttpSiteSearch(cleanQuery, lang, Math.max(maxScrapePages, 6), {
+        tryDirectHttpSiteSearch(cleanQuery, lang, Math.max(maxScrapePages, 8), {
           expectedPub: inferredExpectedPub,
           requestTimeoutMs,
         }),
@@ -2068,13 +2112,11 @@ export async function searchAndScrapeJW({
   }
 
   if (!skipMediator && (contentOptions?.includeVideos || multiSourceSearch)) {
-    const mediaQuery = [
-      cleanQuery,
-      bundle.publicationInfo?.matchedTitle,
-      bundle.scrapedPages?.[0]?.title,
-    ]
-      .filter(Boolean)
-      .join(' ');
+    const mediaQuery =
+      cleanQuery ||
+      [bundle.publicationInfo?.matchedTitle, bundle.scrapedPages?.[0]?.title]
+        .filter(Boolean)
+        .join(' ');
     const mediatorVideos = await searchMediatorVideos(
       mediaQuery,
       lang,
