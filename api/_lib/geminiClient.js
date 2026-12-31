@@ -373,3 +373,123 @@ export async function withRetryAndFallback(primaryFn, fallbackFn, optionsOrRetri
   throw lastError || firstPrimaryError || new Error('Gemini generation failed.');
 }
 
+export function withTimeout(promise, ms, sentinel = null) {
+  let timer = null;
+  const timeoutPromise = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(sentinel), ms);
+  });
+  return Promise.race([
+    Promise.resolve(promise).finally(() => {
+      if (timer) clearTimeout(timer);
+    }),
+    timeoutPromise,
+  ]);
+}
+
+/**
+ * Fast model dispatcher with short per-attempt timeouts and optional fallback-first ordering.
+ * Designed to keep Vercel Hobby Step-1 endpoints comfortably below strict 10s serverless limits.
+ */
+export async function callFastResilient(
+  ai,
+  prompt,
+  {
+    tools = null,
+    extraConfig = {},
+    budgetMs = 6000,
+    primaryTimeoutMs = 3500,
+    fallbackTimeoutMs = 3500,
+    preferFallbackFirst = false,
+    health = null,
+  } = {}
+) {
+  const TIMEOUT_SENTINEL = Symbol('timeout');
+  const start = Date.now();
+  const timeLeft = () => Math.max(0, budgetMs - (Date.now() - start));
+  const state = health || { primaryHealthy: true, fallbackHealthy: true };
+  let lastError = null;
+
+  const primaryCand = {
+    key: 'primary',
+    model: PRIMARY_FLASH_MODEL,
+    timeout: primaryTimeoutMs,
+  };
+  const fallbackCand = {
+    key: 'fallback',
+    model: FALLBACK_FLASH_MODEL,
+    timeout: fallbackTimeoutMs,
+  };
+  const secondaryCand = {
+    key: 'secondary',
+    model: SECONDARY_FALLBACK_FLASH_MODEL,
+    timeout: fallbackTimeoutMs,
+  };
+
+  const ordered = preferFallbackFirst
+    ? [fallbackCand, secondaryCand, primaryCand]
+    : [primaryCand, fallbackCand, secondaryCand];
+
+  const activeCandidates = ordered.filter((c) => {
+    if (c.key === 'primary') return state.primaryHealthy;
+    if (c.key === 'fallback') return state.fallbackHealthy;
+    return true;
+  });
+
+  const runPass = async (passTools) => {
+    for (const cand of activeCandidates) {
+      const left = timeLeft();
+      if (left < 1200) break;
+      const perCallMs = Math.min(cand.timeout, left);
+      try {
+        const cfg = buildModelConfig(
+          cand.model,
+          passTools ? { ...extraConfig, tools: passTools } : { ...extraConfig }
+        );
+        const result = await withTimeout(
+          ai.models.generateContent({
+            model: cand.model,
+            contents: prompt,
+            config: cfg,
+          }),
+          perCallMs,
+          TIMEOUT_SENTINEL
+        );
+        if (result === TIMEOUT_SENTINEL) {
+          if (cand.key === 'primary') state.primaryHealthy = false;
+          if (cand.key === 'fallback') state.fallbackHealthy = false;
+          continue;
+        }
+        const text = String(result?.text || '').trim();
+        if (text) {
+          return { response: result, text, usedTools: Boolean(passTools), modelUsed: cand.model };
+        }
+      } catch (err) {
+        lastError = err;
+        if (isAuthOrConfigError(err)) {
+          const { httpCode } = parseGoogleErrorDetails(err);
+          if (httpCode === 401 || httpCode === 403) {
+            return { response: null, text: '', usedTools: false, error: err, fatal: true };
+          }
+        }
+        if (cand.key === 'primary' && (isTransientError(err) || isQuotaError(err))) {
+          state.primaryHealthy = false;
+        }
+        if (cand.key === 'fallback' && (isTransientError(err) || isQuotaError(err))) {
+          state.fallbackHealthy = false;
+        }
+      }
+    }
+    return null;
+  };
+
+  const firstPass = await runPass(tools);
+  if (firstPass) return firstPass;
+
+  // Retry once without tools if tools timed out/failed and budget remains
+  if (tools && timeLeft() >= 1500) {
+    const noToolPass = await runPass(null);
+    if (noToolPass) return noToolPass;
+  }
+
+  return { response: null, text: '', usedTools: false, error: lastError };
+}

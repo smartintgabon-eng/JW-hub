@@ -8,13 +8,14 @@ import {
   buildModelConfig,
   getCachedValue,
   setCachedValue,
-  withRetryAndFallback,
   isQuotaError,
   isTransientError,
   isAuthOrConfigError,
   getSafeProxyHttpStatus,
   formatGeminiUserError,
   runCoalesced,
+  withTimeout,
+  callFastResilient,
 } from './_lib/geminiClient.js';
 import {
   searchAndScrapeJW,
@@ -208,38 +209,56 @@ export default async function handler(req, res) {
       ...(confirmedUrl ? [confirmedUrl] : []),
     ]);
 
-    // --- CONFIRM MODE (MAX 1 GEMINI CALL + SHARED CACHE FOR GENERATION) ---
+    // --- CONFIRM MODE (FAST VERCEL HOBBY SAFE: < 7.5s WORST CASE, ZERO 504) ---
     if (confirmMode) {
-      const previewCacheKey = `preview:v7:${String(questionOrSubject).trim().toLowerCase()}:${userLanguage}`;
+      const previewCacheKey = `preview:v8:${String(questionOrSubject).trim().toLowerCase()}:${userLanguage}`;
       const cachedPreview = await getCachedValue(previewCacheKey);
       if (cachedPreview) {
         return res.json(cachedPreview);
       }
 
-      // 1. Pub-media API + fast WOL HTTP 200 scraping + cache (0 Gemini calls!)
-      const bundle = await searchAndScrapeJW({
-        ai,
-        query: questionOrSubject,
-        directUrls,
-        lang: langMeta.jwLang,
-        contentOptions,
-        deepScraping: false,
-        skipSubLinks: true,
-        maxScrapePages: 1,
-        skipAiGrounding: true,
-      });
-
       const siteCfg = getSiteConfig(langMeta.jwLang);
+      const cleanQuery = String(questionOrSubject).replace(/https?:\/\/\S+/g, '').trim();
+
+      // 1. Fast bounded HTTP scraping (max 3.6s total, zero video crawl, zero Gemini calls)
+      const emptyBundle = {
+        urls: [...directUrls],
+        scrapedPages: [],
+        images: [],
+        videos: [],
+        combinedText: '',
+        groundedSummary: '',
+        publicationInfo: null,
+        publicationLabel: '',
+      };
+      const bundle =
+        (await withTimeout(
+          searchAndScrapeJW({
+            ai,
+            query: questionOrSubject,
+            directUrls,
+            lang: langMeta.jwLang,
+            contentOptions,
+            deepScraping: false,
+            skipSubLinks: true,
+            maxScrapePages: 1,
+            skipAiGrounding: true,
+            skipMediator: true,
+            requestTimeoutMs: 2800,
+          }),
+          3600,
+          null
+        )) || emptyBundle;
+
       const primaryPage = bundle.scrapedPages?.[0];
       // Always preserve the user's exact link when directUrls were provided
       const userOrResolvedUrl = directUrls[0] || bundle.urls?.[0] || siteCfg.wolHome;
       const primaryImage = bundle.images?.[0]?.url || '';
       const resolvedPubInfos = formatPublicationInfos({ bundle, primaryPage, directUrls });
-      const cleanQuery = String(questionOrSubject).replace(/https?:\/\/\S+/g, '').trim();
 
       const rawContext =
-        bundle.combinedText?.substring(0, 5000) ||
-        bundle.groundedSummary?.substring(0, 4000) ||
+        bundle.combinedText?.substring(0, 4500) ||
+        bundle.groundedSummary?.substring(0, 3500) ||
         '';
 
       // Case A: Local HTTP scraping or pub-media metadata already yielded context -> 1 fast JSON formatting call
@@ -268,75 +287,84 @@ Contexte :
 ${rawContext}
 """`;
 
-          const result = await runCoalesced(`preview-json:${previewCacheKey}`, () =>
-            withRetryAndFallback(
-              () =>
-                ai.models.generateContent({
-                  model: PRIMARY_FLASH_MODEL,
-                  contents: previewPrompt,
-                  config: buildModelConfig(PRIMARY_FLASH_MODEL, {
-                    responseMimeType: 'application/json',
-                    responseSchema: PREVIEW_SCHEMA,
-                  }),
-                }),
-              () =>
-                ai.models.generateContent({
-                  model: FALLBACK_FLASH_MODEL,
-                  contents: previewPrompt,
-                  config: buildModelConfig(FALLBACK_FLASH_MODEL, {
-                    responseMimeType: 'application/json',
-                    responseSchema: PREVIEW_SCHEMA,
-                  }),
-                }),
-              {
-                retries: 2,
-                secondaryFallbackFn: () =>
-                  ai.models.generateContent({
-                    model: SECONDARY_FALLBACK_FLASH_MODEL,
-                    contents: previewPrompt,
-                    config: buildModelConfig(SECONDARY_FALLBACK_FLASH_MODEL, {
-                      responseMimeType: 'application/json',
-                      responseSchema: PREVIEW_SCHEMA,
-                    }),
-                  }),
-              }
-            )
+          const fastRes = await runCoalesced(`preview-json:${previewCacheKey}`, () =>
+            callFastResilient(ai, previewPrompt, {
+              preferFallbackFirst: true,
+              budgetMs: 2800,
+              primaryTimeoutMs: 2400,
+              fallbackTimeoutMs: 2600,
+              extraConfig: {
+                responseMimeType: 'application/json',
+                responseSchema: PREVIEW_SCHEMA,
+              },
+            })
           );
 
-          const cleanJsonText = (result.text || '{}')
-            .replace(/^\s*```json\s*/g, '')
-            .replace(/\s*```\s*$/g, '')
-            .trim();
-          const jsonOutput = JSON.parse(cleanJsonText);
-
-          // Enforce clean sanitized values and never overwrite the user's real jw.org link
-          jsonOutput.url = userOrResolvedUrl;
-          jsonOutput.previewTitle =
-            cleanArticleTitle(jsonOutput.previewTitle) || seedTitle || 'Article identifié';
-          if (primaryImage) {
-            jsonOutput.previewImage = primaryImage;
-          } else if (!jsonOutput.previewImage || !jsonOutput.previewImage.startsWith('http')) {
-            jsonOutput.previewImage = '';
-          }
-          jsonOutput.previewInfos = formatPublicationInfos({
-            bundle,
-            primaryPage,
-            directUrls,
-            extractedInfos: jsonOutput.previewInfos,
-          });
-          if (!jsonOutput.previewSummary || isGenericWolDescription(jsonOutput.previewSummary)) {
-            jsonOutput.previewSummary =
-              primaryPage?.description || `Analyse structurée de : ${jsonOutput.previewTitle}.`;
-          }
-          if (!jsonOutput.theme || isGenericWolDescription(jsonOutput.theme)) {
-            jsonOutput.theme = jsonOutput.previewTitle;
-          }
-          if (!jsonOutput.mainTheme || isGenericWolDescription(jsonOutput.mainTheme)) {
-            jsonOutput.mainTheme = jsonOutput.previewSummary;
+          if (fastRes.fatal && fastRes.error) {
+            throw fastRes.error;
           }
 
-          await setCachedValue(previewCacheKey, jsonOutput, 86400 * 3);
-          return res.json(jsonOutput);
+          if (fastRes.text) {
+            const cleanJsonText = fastRes.text
+              .replace(/^\s*```json\s*/g, '')
+              .replace(/\s*```\s*$/g, '')
+              .trim();
+            const jsonOutput = JSON.parse(cleanJsonText);
+
+            // Enforce clean sanitized values and never overwrite the user's real jw.org link
+            jsonOutput.url = userOrResolvedUrl;
+            jsonOutput.previewTitle =
+              cleanArticleTitle(jsonOutput.previewTitle) || seedTitle || 'Article identifié';
+            if (primaryImage) {
+              jsonOutput.previewImage = primaryImage;
+            } else if (!jsonOutput.previewImage || !jsonOutput.previewImage.startsWith('http')) {
+              jsonOutput.previewImage = '';
+            }
+            jsonOutput.previewInfos = formatPublicationInfos({
+              bundle,
+              primaryPage,
+              directUrls,
+              extractedInfos: jsonOutput.previewInfos,
+            });
+            if (!jsonOutput.previewSummary || isGenericWolDescription(jsonOutput.previewSummary)) {
+              jsonOutput.previewSummary =
+                primaryPage?.description || `Analyse structurée de : ${jsonOutput.previewTitle}.`;
+            }
+            if (!jsonOutput.theme || isGenericWolDescription(jsonOutput.theme)) {
+              jsonOutput.theme = jsonOutput.previewTitle;
+            }
+            if (!jsonOutput.mainTheme || isGenericWolDescription(jsonOutput.mainTheme)) {
+              jsonOutput.mainTheme = jsonOutput.previewSummary;
+            }
+
+            await setCachedValue(previewCacheKey, jsonOutput, 86400 * 3);
+            return res.json(jsonOutput);
+          }
+
+          // Instant local preview fallback when Gemini exceeds the fast Hobby window
+          const fastFallbackTitle =
+            cleanArticleTitle(primaryPage?.title) ||
+            bundle.publicationInfo?.matchedTitle ||
+            bundle.publicationLabel ||
+            cleanQuery ||
+            (directUrls.length > 0 ? resolvedPubInfos : '');
+          if (fastFallbackTitle) {
+            const safeDesc =
+              primaryPage?.description && !isGenericWolDescription(primaryPage.description)
+                ? primaryPage.description
+                : `Article prêt pour l'analyse : ${fastFallbackTitle}.`;
+            const localPreview = {
+              previewTitle: fastFallbackTitle,
+              previewSummary: safeDesc,
+              previewImage: primaryImage,
+              previewInfos: resolvedPubInfos,
+              theme: fastFallbackTitle,
+              mainTheme: safeDesc,
+              keyVerse: '',
+              url: userOrResolvedUrl,
+            };
+            return res.json(localPreview);
+          }
         } catch (err) {
           const fallbackTitle =
             cleanArticleTitle(primaryPage?.title) ||
@@ -397,67 +425,49 @@ IMAGE_URL: ${primaryImage || 'Aucune'}
 URL: [URL exacte sur wol.jw.org ou jw.org]
 CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bibliques]`;
 
-      let unifiedRes;
-      if (directUrls.length === 0) {
-        try {
-          unifiedRes = await runCoalesced(`unified-preview:${previewCacheKey}`, () =>
-            ai.models.generateContent({
-              model: PRIMARY_FLASH_MODEL,
-              contents: unifiedPrompt,
-              config: buildModelConfig(PRIMARY_FLASH_MODEL, { tools: [{ googleSearch: {} }] }),
-            })
-          );
-        } catch (toolErr) {
-          if (!isQuotaError(toolErr) && !isTransientError(toolErr)) {
-            const { httpCode } = (() => {
-              try {
-                return { httpCode: Number(toolErr?.status || 0) };
-              } catch {
-                return { httpCode: 0 };
-              }
-            })();
-            if (httpCode === 401 || httpCode === 403) throw toolErr;
-          }
-          unifiedRes = null;
-        }
+      const unifiedOutcome = await runCoalesced(`unified-preview:${previewCacheKey}`, () =>
+        callFastResilient(ai, unifiedPrompt, {
+          tools: directUrls.length === 0 ? [{ googleSearch: {} }] : null,
+          preferFallbackFirst: true,
+          budgetMs: 3600,
+          primaryTimeoutMs: 2500,
+          fallbackTimeoutMs: 3000,
+        })
+      );
+
+      if (unifiedOutcome.fatal && unifiedOutcome.error) {
+        throw unifiedOutcome.error;
       }
 
-      if (!unifiedRes) {
-        unifiedRes = await runCoalesced(`unified-preview-notool:${previewCacheKey}`, () =>
-          withRetryAndFallback(
-            () =>
-              ai.models.generateContent({
-                model: PRIMARY_FLASH_MODEL,
-                contents: unifiedPrompt,
-                config: buildModelConfig(PRIMARY_FLASH_MODEL),
-              }),
-            () =>
-              ai.models.generateContent({
-                model: FALLBACK_FLASH_MODEL,
-                contents: unifiedPrompt,
-                config: buildModelConfig(FALLBACK_FLASH_MODEL),
-              }),
-            {
-              retries: 2,
-              secondaryFallbackFn: () =>
-                ai.models.generateContent({
-                  model: SECONDARY_FALLBACK_FLASH_MODEL,
-                  contents: unifiedPrompt,
-                  config: buildModelConfig(SECONDARY_FALLBACK_FLASH_MODEL),
-                }),
-            }
-          )
-        );
-      }
-
+      const unifiedRes = unifiedOutcome.response;
       const chunkUrls = (unifiedRes?.candidates?.[0]?.groundingMetadata?.groundingChunks || [])
         .map((c) => c?.web?.uri)
         .filter((u) => u && (u.includes('jw.org') || u.includes('wol.jw.org')));
 
+      const fallbackLabel =
+        bundle.publicationInfo?.matchedTitle ||
+        bundle.publicationLabel ||
+        cleanQuery ||
+        (directUrls.length > 0 ? resolvedPubInfos : 'Article identifié');
+
+      if (!unifiedOutcome.text) {
+        const quickSummary = `Recherche prête pour l'analyse approfondie : ${fallbackLabel}.`;
+        return res.json({
+          previewTitle: fallbackLabel,
+          previewSummary: quickSummary,
+          previewImage: primaryImage,
+          previewInfos: resolvedPubInfos,
+          theme: fallbackLabel,
+          mainTheme: quickSummary,
+          keyVerse: '',
+          url: userOrResolvedUrl,
+        });
+      }
+
       const parsed = parseLabeledPreview(
-        unifiedRes?.text || '',
+        unifiedOutcome.text || '',
         directUrls[0] || chunkUrls[0] || userOrResolvedUrl,
-        bundle.publicationInfo?.matchedTitle || bundle.publicationLabel || cleanQuery || 'Article identifié',
+        fallbackLabel,
         primaryImage,
         bundle.publicationLabel || ''
       );
@@ -480,18 +490,35 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
       directUrls.length > 0 &&
       !String(questionOrSubject).replace(/https?:\/\/\S+/g, '').trim();
 
-    const bundle = await searchAndScrapeJW({
-      ai,
-      query: questionOrSubject,
-      directUrls,
-      lang: langMeta.jwLang,
-      contentOptions,
-      deepScraping,
-      skipSubLinks: !deepScraping && !isDirectUrlOnly,
-      maxScrapePages: isDirectUrlOnly ? 2 : 8,
-      skipAiGrounding: false,
-      multiSourceSearch: !isDirectUrlOnly,
-    });
+    const bundle =
+      (await withTimeout(
+        searchAndScrapeJW({
+          ai,
+          query: questionOrSubject,
+          directUrls,
+          lang: langMeta.jwLang,
+          contentOptions,
+          deepScraping,
+          skipSubLinks: !deepScraping && !isDirectUrlOnly,
+          maxScrapePages: isDirectUrlOnly ? 2 : deepScraping ? 6 : 5,
+          skipAiGrounding: false,
+          skipMediator: !contentOptions?.includeVideos,
+          requestTimeoutMs: 5000,
+          multiSourceSearch: !isDirectUrlOnly,
+        }),
+        10500,
+        null
+      )) || {
+        urls: [...directUrls],
+        scrapedPages: [],
+        images: [],
+        videos: [],
+        relatedArticles: [],
+        combinedText: '',
+        groundedSummary: '',
+        fatalError: null,
+        diagnostic: 'Diagnostic : [Recherche]',
+      };
 
     if (bundle.fatalError) {
       const status = getSafeProxyHttpStatus(bundle.fatalError);
@@ -583,82 +610,24 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
 
     if (body.preferJson) {
       const compactPrompt = () => buildPromptVariant(true);
-      const retryOpts = {
-        retries: 3,
-        secondaryFallbackFn: () =>
-          ai.models.generateContent({
-            model: SECONDARY_FALLBACK_FLASH_MODEL,
-            contents: prompt,
-            config: buildModelConfig(SECONDARY_FALLBACK_FLASH_MODEL),
-          }),
-        compactPrimaryFn: () =>
-          ai.models.generateContent({
-            model: PRIMARY_FLASH_MODEL,
-            contents: compactPrompt(),
-            config: buildModelConfig(PRIMARY_FLASH_MODEL),
-          }),
-        compactFallbackFn: () =>
-          ai.models.generateContent({
-            model: FALLBACK_FLASH_MODEL,
-            contents: compactPrompt(),
-            config: buildModelConfig(FALLBACK_FLASH_MODEL),
-          }),
-      };
-
-      const genRes = tools
-        ? await (async () => {
-            try {
-              return await withRetryAndFallback(
-                () =>
-                  ai.models.generateContent({
-                    model: PRIMARY_FLASH_MODEL,
-                    contents: prompt,
-                    config: buildModelConfig(PRIMARY_FLASH_MODEL, { tools }),
-                  }),
-                () =>
-                  ai.models.generateContent({
-                    model: FALLBACK_FLASH_MODEL,
-                    contents: prompt,
-                    config: buildModelConfig(FALLBACK_FLASH_MODEL, { tools }),
-                  }),
-                { retries: 1 }
-              );
-            } catch (toolErr) {
-              if (!isQuotaError(toolErr) && !isTransientError(toolErr)) throw toolErr;
-              return withRetryAndFallback(
-                () =>
-                  ai.models.generateContent({
-                    model: PRIMARY_FLASH_MODEL,
-                    contents: prompt,
-                    config: buildModelConfig(PRIMARY_FLASH_MODEL),
-                  }),
-                () =>
-                  ai.models.generateContent({
-                    model: FALLBACK_FLASH_MODEL,
-                    contents: prompt,
-                    config: buildModelConfig(FALLBACK_FLASH_MODEL),
-                  }),
-                retryOpts
-              );
-            }
-          })()
-        : await withRetryAndFallback(
-            () =>
-              ai.models.generateContent({
-                model: PRIMARY_FLASH_MODEL,
-                contents: prompt,
-                config: buildModelConfig(PRIMARY_FLASH_MODEL),
-              }),
-            () =>
-              ai.models.generateContent({
-                model: FALLBACK_FLASH_MODEL,
-                contents: prompt,
-                config: buildModelConfig(FALLBACK_FLASH_MODEL),
-              }),
-            retryOpts
-          );
-
-      const fullText = (genRes?.text || '').trim();
+      let genOut = await callFastResilient(ai, prompt, {
+        tools,
+        budgetMs: 16000,
+        primaryTimeoutMs: 5500,
+        fallbackTimeoutMs: 7500,
+      });
+      if (!genOut.text) {
+        genOut = await callFastResilient(ai, compactPrompt(), {
+          preferFallbackFirst: true,
+          budgetMs: 10000,
+          primaryTimeoutMs: 5000,
+          fallbackTimeoutMs: 7000,
+        });
+      }
+      if (!genOut.text && genOut.error) {
+        throw genOut.error;
+      }
+      const fullText = (genOut.text || '').trim();
       return res.json({
         text: fullText,
         title: themeTitle,
@@ -682,82 +651,56 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
 
     try {
       const compactPrompt = () => buildPromptVariant(true);
-      const streamRetryOpts = {
-        retries: 3,
-        secondaryFallbackFn: () =>
-          ai.models.generateContentStream({
-            model: SECONDARY_FALLBACK_FLASH_MODEL,
-            contents: prompt,
-            config: buildModelConfig(SECONDARY_FALLBACK_FLASH_MODEL),
-          }),
-        compactPrimaryFn: () =>
-          ai.models.generateContentStream({
-            model: PRIMARY_FLASH_MODEL,
-            contents: compactPrompt(),
-            config: buildModelConfig(PRIMARY_FLASH_MODEL),
-          }),
-        compactFallbackFn: () =>
-          ai.models.generateContentStream({
-            model: FALLBACK_FLASH_MODEL,
-            contents: compactPrompt(),
-            config: buildModelConfig(FALLBACK_FLASH_MODEL),
-          }),
+      const TIMEOUT_SENTINEL = Symbol('stream-timeout');
+
+      const tryOpenStream = async (model, contentsText, passTools, timeoutMs) => {
+        try {
+          const cfg = buildModelConfig(model, passTools ? { tools: passTools } : {});
+          const s = await withTimeout(
+            ai.models.generateContentStream({ model, contents: contentsText, config: cfg }),
+            timeoutMs,
+            TIMEOUT_SENTINEL
+          );
+          if (s === TIMEOUT_SENTINEL) return null;
+          return s;
+        } catch (err) {
+          if (isAuthOrConfigError(err)) {
+            throw err;
+          }
+          return null;
+        }
       };
 
-      let stream;
-      if (tools) {
-        try {
-          stream = await withRetryAndFallback(
-            () =>
-              ai.models.generateContentStream({
-                model: PRIMARY_FLASH_MODEL,
-                contents: prompt,
-                config: buildModelConfig(PRIMARY_FLASH_MODEL, { tools }),
-              }),
-            () =>
-              ai.models.generateContentStream({
-                model: FALLBACK_FLASH_MODEL,
-                contents: prompt,
-                config: buildModelConfig(FALLBACK_FLASH_MODEL, { tools }),
-              }),
-            { retries: 1 }
-          );
-        } catch (toolErr) {
-          if (!isQuotaError(toolErr) && !isTransientError(toolErr)) {
-            throw toolErr;
-          }
-          stream = await withRetryAndFallback(
-            () =>
-              ai.models.generateContentStream({
-                model: PRIMARY_FLASH_MODEL,
-                contents: prompt,
-                config: buildModelConfig(PRIMARY_FLASH_MODEL),
-              }),
-            () =>
-              ai.models.generateContentStream({
-                model: FALLBACK_FLASH_MODEL,
-                contents: prompt,
-                config: buildModelConfig(FALLBACK_FLASH_MODEL),
-              }),
-            streamRetryOpts
-          );
+      const streamCandidates = [
+        { model: FALLBACK_FLASH_MODEL, text: prompt, tools, timeoutMs: 6500 },
+        { model: PRIMARY_FLASH_MODEL, text: prompt, tools, timeoutMs: 5500 },
+        ...(tools
+          ? [{ model: FALLBACK_FLASH_MODEL, text: prompt, tools: undefined, timeoutMs: 6500 }]
+          : []),
+        { model: SECONDARY_FALLBACK_FLASH_MODEL, text: prompt, tools: undefined, timeoutMs: 6500 },
+        { model: FALLBACK_FLASH_MODEL, text: compactPrompt(), tools: undefined, timeoutMs: 6500 },
+      ];
+
+      let stream = null;
+      for (const cand of streamCandidates) {
+        stream = await tryOpenStream(cand.model, cand.text, cand.tools, cand.timeoutMs);
+        if (stream) break;
+      }
+
+      if (!stream) {
+        const directRes = await callFastResilient(ai, compactPrompt(), {
+          preferFallbackFirst: true,
+          budgetMs: 9000,
+          primaryTimeoutMs: 4500,
+          fallbackTimeoutMs: 6500,
+        });
+        if (directRes.text) {
+          firstChunkSent = true;
+          res.write(directRes.text);
+          res.end();
+          return;
         }
-      } else {
-        stream = await withRetryAndFallback(
-          () =>
-            ai.models.generateContentStream({
-              model: PRIMARY_FLASH_MODEL,
-              contents: prompt,
-              config: buildModelConfig(PRIMARY_FLASH_MODEL),
-            }),
-          () =>
-            ai.models.generateContentStream({
-              model: FALLBACK_FLASH_MODEL,
-              contents: prompt,
-              config: buildModelConfig(FALLBACK_FLASH_MODEL),
-            }),
-          streamRetryOpts
-        );
+        throw directRes.error || new Error('Streaming unavailable');
       }
 
       try {
@@ -770,25 +713,15 @@ CONTEXTE: [résumé factuel détaillé des points clés, questions et versets bi
         }
       } catch (iterErr) {
         if (!firstChunkSent && (isTransientError(iterErr) || isQuotaError(iterErr))) {
-          const fallbackRes = await withRetryAndFallback(
-            () =>
-              ai.models.generateContent({
-                model: FALLBACK_FLASH_MODEL,
-                contents: compactPrompt(),
-                config: buildModelConfig(FALLBACK_FLASH_MODEL),
-              }),
-            () =>
-              ai.models.generateContent({
-                model: PRIMARY_FLASH_MODEL,
-                contents: compactPrompt(),
-                config: buildModelConfig(PRIMARY_FLASH_MODEL),
-              }),
-            { retries: 2 }
-          );
-          const fallbackText = (fallbackRes?.text || '').trim();
-          if (fallbackText) {
+          const fallbackRes = await callFastResilient(ai, compactPrompt(), {
+            preferFallbackFirst: true,
+            budgetMs: 8500,
+            primaryTimeoutMs: 4500,
+            fallbackTimeoutMs: 6500,
+          });
+          if (fallbackRes.text) {
             firstChunkSent = true;
-            res.write(fallbackText);
+            res.write(fallbackRes.text);
           }
         } else {
           throw iterErr;

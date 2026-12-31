@@ -10,6 +10,7 @@ import {
   isTransientError,
   getSafeProxyHttpStatus,
   formatGeminiUserError,
+  callFastResilient,
 } from './_lib/geminiClient.js';
 import { searchAndScrapeJW, normalizeDirectUrls, fetchSongbookCatalog } from './_lib/jwScraper.js';
 import {
@@ -226,31 +227,18 @@ Langue : ${langMeta.instructionName}.
 ${buildLanguageEnforcementDirective(userLanguage)}
 Le thème doit être court (moins de 10 mots) et percutant. Ne renvoie QUE le thème, sans guillemets ni texte supplémentaire.`;
 
-      const themeRes = await withRetryAndFallback(
-        () =>
-          ai.models.generateContent({
-            model: PRIMARY_FLASH_MODEL,
-            contents: themePrompt,
-            config: buildModelConfig(PRIMARY_FLASH_MODEL),
-          }),
-        () =>
-          ai.models.generateContent({
-            model: FALLBACK_FLASH_MODEL,
-            contents: themePrompt,
-            config: buildModelConfig(FALLBACK_FLASH_MODEL),
-          }),
-        {
-          retries: 3,
-          secondaryFallbackFn: () =>
-            ai.models.generateContent({
-              model: SECONDARY_FALLBACK_FLASH_MODEL,
-              contents: themePrompt,
-              config: buildModelConfig(SECONDARY_FALLBACK_FLASH_MODEL),
-            }),
-        }
-      );
+      const themeOutcome = await callFastResilient(ai, themePrompt, {
+        preferFallbackFirst: true,
+        budgetMs: 4800,
+        primaryTimeoutMs: 3200,
+        fallbackTimeoutMs: 3200,
+      });
 
-      const generatedTheme = (themeRes?.text || '').trim();
+      if (!themeOutcome.text && themeOutcome.error) {
+        throw themeOutcome.error;
+      }
+
+      const generatedTheme = themeOutcome.text.trim();
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       return res.send(generatedTheme);
     }

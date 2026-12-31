@@ -3,23 +3,19 @@ import axios from 'axios';
 import axiosRetryPkg from 'axios-retry';
 import { convert } from 'html-to-text';
 import {
-  PRIMARY_FLASH_MODEL,
-  FALLBACK_FLASH_MODEL,
-  SECONDARY_FALLBACK_FLASH_MODEL,
-  buildModelConfig,
   getCachedValue,
   setCachedValue,
-  isQuotaError,
-  isTransientError,
   isAuthOrConfigError,
   runCoalesced,
+  withTimeout,
+  callFastResilient,
 } from './geminiClient.js';
 
 const axiosRetry = typeof axiosRetryPkg === 'function' ? axiosRetryPkg : axiosRetryPkg.default;
 axiosRetry(axios, { retries: 2, retryDelay: axiosRetry.exponentialDelay });
 
 const scraperAxios = axios.create({
-  timeout: 20000,
+  timeout: 8000,
   validateStatus: (status) => status >= 200 && status < 500,
 });
 
@@ -669,13 +665,11 @@ async function fetchMediatorMediaItem(langCode, mediaId) {
   }
 }
 
-async function fetchMediatorCategoryRecursive(langCode, categoryKey, depth = 0, visited = new Set()) {
-  if (!categoryKey || visited.has(categoryKey) || depth > 2) return [];
-  visited.add(categoryKey);
-
+async function fetchMediatorCategoryFlat(langCode, categoryKey) {
+  if (!categoryKey) return [];
   try {
     const url = `https://b.jw-cdn.org/apis/mediator/v1/categories/${langCode}/${encodeURIComponent(categoryKey)}?detailed=1`;
-    const res = await scraperAxios.get(url, { timeout: 5500 });
+    const res = await scraperAxios.get(url, { timeout: 2800 });
     const cat = res?.data?.category;
     if (!cat) return [];
 
@@ -702,21 +696,6 @@ async function fetchMediatorCategoryRecursive(langCode, categoryKey, depth = 0, 
         });
       }
     }
-
-    const subcats = Array.isArray(cat.subcategories) ? cat.subcategories : [];
-    if (subcats.length > 0 && depth < 2) {
-      const subResults = await Promise.allSettled(
-        subcats
-          .slice(0, 14)
-          .map((sub) => fetchMediatorCategoryRecursive(langCode, sub.key, depth + 1, visited))
-      );
-      for (const r of subResults) {
-        if (r.status === 'fulfilled' && Array.isArray(r.value)) {
-          collected.push(...r.value);
-        }
-      }
-    }
-
     return collected;
   } catch {
     return [];
@@ -726,34 +705,30 @@ async function fetchMediatorCategoryRecursive(langCode, categoryKey, depth = 0, 
 export async function searchMediatorVideos(query, lang = 'fr', limit = 6) {
   if (!query || !query.trim()) return [];
   const { mediatorLang } = getSiteConfig(lang);
-  const cacheKey = `mediator:catalog:v2:${mediatorLang}`;
+  const cacheKey = `mediator:catalog:v3:${mediatorLang}`;
   let videos = await getCachedValue(cacheKey);
 
   if (!videos) {
     try {
+      // Single-level fast fetch (max 5 categories, zero recursive storm) capped at 3.2s for Vercel Hobby safety
       const rootCategories = [
         'LatestVideos',
         'VODBible',
         'VODMinistry',
-        'VODStudio',
         'VODFamily',
-        'VODTeenagers',
-        'VODChildren',
-        'VODMovies',
         'VODOurActivities',
-        'VODOurOrganization',
-        'VODSeries',
-        'VODIntExp',
-        'VODProgramsEvents',
       ];
-      const visited = new Set();
-      const catResults = await Promise.allSettled(
-        rootCategories.map((catKey) => fetchMediatorCategoryRecursive(mediatorLang, catKey, 0, visited))
+      const catResults = await withTimeout(
+        Promise.allSettled(
+          rootCategories.map((catKey) => fetchMediatorCategoryFlat(mediatorLang, catKey))
+        ),
+        3200,
+        []
       );
 
       const dedup = new Map();
-      for (const res of catResults) {
-        if (res.status !== 'fulfilled') continue;
+      for (const res of Array.isArray(catResults) ? catResults : []) {
+        if (res?.status !== 'fulfilled') continue;
         for (const v of res.value) {
           if (v?.id && !dedup.has(v.id)) {
             dedup.set(v.id, v);
@@ -862,7 +837,13 @@ function classifySubLinkPriority(href = '', linkText = '', surroundingText = '')
 
 export async function scrapeSingleUrl(
   url,
-  { deepScraping = false, skipSubLinks = false, prioritizeStudySubLinks = false, lang = 'fr' } = {}
+  {
+    deepScraping = false,
+    skipSubLinks = false,
+    prioritizeStudySubLinks = false,
+    lang = 'fr',
+    requestTimeoutMs = 7000,
+  } = {}
 ) {
   const cleanUrl = url.trim();
   const modeTag = `${prioritizeStudySubLinks ? 'study' : deepScraping ? 'deep' : 'std'}:${skipSubLinks ? 'nosub' : 'withsub'}`;
@@ -911,7 +892,10 @@ export async function scrapeSingleUrl(
     const resolvedWolDocUrl = resolveFinderDocToWolUrl(cleanUrl, lang);
     const fetchUrl = resolvedWolDocUrl || cleanUrl;
 
-    const response = await scraperAxios.get(fetchUrl, { headers: BROWSER_HEADERS });
+    const response = await scraperAxios.get(fetchUrl, {
+      headers: BROWSER_HEADERS,
+      timeout: requestTimeoutMs,
+    });
     const html = typeof response.data === 'string' ? response.data : '';
 
     if (isWafOrEmptyHtml(response.status, html)) {
@@ -1464,7 +1448,12 @@ function scoreWolCandidate(title = '', href = '', query = '', expectedPub = '', 
   return score;
 }
 
-async function tryDirectHttpSiteSearch(query, lang = 'fr', limit = 6, { expectedPub = '' } = {}) {
+async function tryDirectHttpSiteSearch(
+  query,
+  lang = 'fr',
+  limit = 6,
+  { expectedPub = '', requestTimeoutMs = 4500 } = {}
+) {
   const { wolSearchBase } = getSiteConfig(lang);
   const cleanQ = (query || '').trim();
   if (!cleanQ) return [];
@@ -1481,7 +1470,7 @@ async function tryDirectHttpSiteSearch(query, lang = 'fr', limit = 6, { expected
   const responses = await Promise.all(
     searchTargets.map((targetUrl) =>
       scraperAxios
-        .get(targetUrl, { headers: BROWSER_HEADERS, timeout: 7000 })
+        .get(targetUrl, { headers: BROWSER_HEADERS, timeout: requestTimeoutMs })
         .then((res) => ({ targetUrl, res }))
         .catch(() => null)
     )
@@ -1538,7 +1527,12 @@ async function tryDirectHttpSiteSearch(query, lang = 'fr', limit = 6, { expected
  *    links + Mediator API `b.jw-cdn.org`) — works HTTP 200 even when AWS WAF blocks jw.org HTML and Google Search hits 429.
  * 3) Optional Gemini Google Search grounding (`site:jw.org/<lang>`) for additional direct jw.org pages & summary.
  */
-async function tryJwOrgSiteSearch(query = '', lang = 'fr', ai = null) {
+async function tryJwOrgSiteSearch(
+  query = '',
+  lang = 'fr',
+  ai = null,
+  { skipMediator = false, requestTimeoutMs = 3500 } = {}
+) {
   const cfg = getSiteConfig(lang);
   const cleanQ = String(query || '').trim();
   const jwSearchUrl = buildJwSearchUrl(cleanQ, lang);
@@ -1552,11 +1546,11 @@ async function tryJwOrgSiteSearch(query = '', lang = 'fr', ai = null) {
   };
   if (!cleanQ) return result;
 
-  // Tier 1: Direct HTTP request on www.jw.org/<lang>/rechercher/?q=...&link=...
+  // Tier 1: Fast direct HTTP request on www.jw.org/<lang>/rechercher/?q=...&link=...
   try {
     const directRes = await scraperAxios.get(jwSearchUrl, {
       headers: BROWSER_HEADERS,
-      timeout: 4000,
+      timeout: Math.min(2500, requestTimeoutMs),
     });
     const html = typeof directRes.data === 'string' ? directRes.data : '';
     if (!isWafOrEmptyHtml(directRes.status, html)) {
@@ -1588,47 +1582,32 @@ async function tryJwOrgSiteSearch(query = '', lang = 'fr', ai = null) {
     // Expected when jw.org enforces AWS WAF 202/403 — fall through to Tiers 2 & 3
   }
 
-  // Tier 2 + Tier 3 in parallel:
-  // - Tier 2: JW.ORG Web-Series mirror (`fc[]=web` -> ijwbv/ijwbq/ijwyp) + Mediator JW.ORG catalog (no Gemini quota needed)
-  // - Tier 3: Gemini Google Search (`site:jw.org/<lang>`) with single fast attempt (no wasteful 429 retry loops)
+  // Tier 2 + Tier 3 in parallel with strict timeouts so Vercel Hobby never hangs
   const searchPrompt = `Recherche exclusivement sur le site officiel ${cfg.jwSearchBase} (site:jw.org/${cfg.wolLang} et site:jw.org) en langue "${lang}" pour répondre à cette question : "${cleanQ}".
 Identifie les articles, "Questions bibliques", "Tour de Garde", notes d'étude et publications officielles de jw.org qui traitent exactement de ce sujet ou de ce verset.
 Fournis une synthèse factuelle détaillée tirée des résultats jw.org (explications bibliques, contexte historique/culturel, versets cités) et mentionne les titres exacts des articles trouvés.`;
 
   const tier2Promise = Promise.all([
-    tryDirectHttpSiteSearch(cleanQ, lang, 4, { expectedPub: 'web' }).catch(() => []),
-    searchMediatorVideos(cleanQ, lang, 4).catch(() => []),
+    tryDirectHttpSiteSearch(cleanQ, lang, 4, {
+      expectedPub: 'web',
+      requestTimeoutMs: Math.min(3500, requestTimeoutMs),
+    }).catch(() => []),
+    skipMediator ? Promise.resolve([]) : searchMediatorVideos(cleanQ, lang, 4).catch(() => []),
   ]);
 
   const tier3Promise = ai
     ? runCoalesced(`grounding:jworg:${cleanQ.toLowerCase()}:${lang}`, async () => {
-        try {
-          return await ai.models.generateContent({
-            model: PRIMARY_FLASH_MODEL,
-            contents: searchPrompt,
-            config: buildModelConfig(PRIMARY_FLASH_MODEL, {
-              tools: [{ googleSearch: {} }],
-            }),
-          });
-        } catch (primaryErr) {
-          if (isQuotaError(primaryErr) || isTransientError(primaryErr)) {
-            for (const fbModel of [FALLBACK_FLASH_MODEL, SECONDARY_FALLBACK_FLASH_MODEL]) {
-              try {
-                return await ai.models.generateContent({
-                  model: fbModel,
-                  contents: searchPrompt,
-                  config: buildModelConfig(fbModel, {
-                    tools: [{ googleSearch: {} }],
-                  }),
-                });
-              } catch {
-                // try next fallback model
-              }
-            }
-            return null;
-          }
-          throw primaryErr;
+        const fast = await callFastResilient(ai, searchPrompt, {
+          tools: [{ googleSearch: {} }],
+          preferFallbackFirst: true,
+          budgetMs: 5500,
+          primaryTimeoutMs: 3200,
+          fallbackTimeoutMs: 3500,
+        });
+        if (fast.fatal && fast.error) {
+          result.fatalError = fast.error;
         }
+        return fast.response || null;
       }).catch((err) => {
         if (isAuthOrConfigError(err)) {
           const httpCode = Number(err?.status || 0);
@@ -1730,6 +1709,8 @@ export async function searchAndScrapeJW({
   prioritizeStudySubLinks = false,
   maxScrapePages = 3,
   skipAiGrounding = false,
+  skipMediator = false,
+  requestTimeoutMs = 5500,
   multiSourceSearch = false,
   expectedPub = '',
 }) {
@@ -1822,14 +1803,12 @@ export async function searchAndScrapeJW({
     } else {
       // Run WOL HTTP 200 search AND JW.ORG dual-source search in parallel when multiSourceSearch is active
       const [wolFoundUrls, jwSearchOutcome] = await Promise.all([
-        tryDirectHttpSiteSearch(
-          cleanQuery,
-          lang,
-          Math.max(maxScrapePages, 8),
-          { expectedPub: inferredExpectedPub }
-        ),
+        tryDirectHttpSiteSearch(cleanQuery, lang, Math.max(maxScrapePages, 6), {
+          expectedPub: inferredExpectedPub,
+          requestTimeoutMs,
+        }),
         multiSourceSearch && !skipAiGrounding
-          ? tryJwOrgSiteSearch(cleanQuery, lang, ai)
+          ? tryJwOrgSiteSearch(cleanQuery, lang, ai, { skipMediator: true, requestTimeoutMs })
           : Promise.resolve(null),
       ]);
 
@@ -1917,7 +1896,15 @@ export async function searchAndScrapeJW({
   if (discoveredUrls.length > 0) {
     const targetUrls = discoveredUrls.slice(0, maxScrapePages);
     const scrapeResults = await Promise.all(
-      targetUrls.map((u) => scrapeSingleUrl(u, { deepScraping, skipSubLinks, prioritizeStudySubLinks, lang }))
+      targetUrls.map((u) =>
+        scrapeSingleUrl(u, {
+          deepScraping,
+          skipSubLinks,
+          prioritizeStudySubLinks,
+          lang,
+          requestTimeoutMs,
+        })
+      )
     );
 
     const slotPages = targetUrls.map(() => []);
@@ -1967,6 +1954,7 @@ export async function searchAndScrapeJW({
           if (slugQuery) {
             wolFallbackUrls = await tryDirectHttpSiteSearch(slugQuery, lang, 3, {
               expectedPub: pageExpectedPub,
+              requestTimeoutMs,
             });
           }
         }
@@ -1980,6 +1968,7 @@ export async function searchAndScrapeJW({
                 skipSubLinks: pageExpectedPub === 'w' || pageExpectedPub === 'wp' ? true : skipSubLinks,
                 prioritizeStudySubLinks,
                 lang,
+                requestTimeoutMs,
               })
             )
           );
@@ -2078,7 +2067,7 @@ export async function searchAndScrapeJW({
     }
   }
 
-  if (contentOptions?.includeVideos || multiSourceSearch) {
+  if (!skipMediator && (contentOptions?.includeVideos || multiSourceSearch)) {
     const mediaQuery = [
       cleanQuery,
       bundle.publicationInfo?.matchedTitle,
